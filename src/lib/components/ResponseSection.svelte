@@ -20,9 +20,8 @@
 		<h2>
 			Response
 			<span class="for-device">
-				{device.assignment.name}{device.assignment.source === "custom"
-					? " (custom IR)"
-					: ""} on {device.name}
+				{device.assignment.name}{device.assignment.source === "custom" ? " (custom IR)" : ""} on
+				{device.name}
 			</span>
 		</h2>
 		<button class="remove" disabled={app.busy} onclick={() => app.clear(device.guid)}>
@@ -45,41 +44,47 @@
 					class="legend-item"
 					class:off={!app.seriesVisible.raw}
 					onclick={() => (app.seriesVisible.raw = !app.seriesVisible.raw)}
-					><i class="swatch raw"></i>Raw</button
 				>
+					<i class="swatch raw"></i>Raw
+				</button>
 			{/if}
 			{#if curve.target.length}
 				<button
 					class="legend-item"
 					class:off={!app.seriesVisible.target}
 					onclick={() => (app.seriesVisible.target = !app.seriesVisible.target)}
-					><i class="swatch target"></i>Target</button
 				>
+					<i class="swatch target"></i>Target
+				</button>
 			{/if}
 			{#if bass.gain !== 0}
 				<button
 					class="legend-item"
 					class:off={!app.seriesVisible.shelf}
 					onclick={() => (app.seriesVisible.shelf = !app.seriesVisible.shelf)}
-					><i class="swatch shelf"></i>Bass shelf</button
 				>
+					<i class="swatch shelf"></i>Bass shelf
+				</button>
 			{/if}
 			{#if curve.eq.length}
 				<button
 					class="legend-item"
 					class:off={!app.seriesVisible.main}
 					onclick={() => (app.seriesVisible.main = !app.seriesVisible.main)}
-					><i class="swatch total"></i>{app.rawSeries.length ? "Corrected" : "Correction"}
-					(measured IR)</button
 				>
+					<i class="swatch total"></i>{app.rawSeries.length ? "Corrected" : "Correction"} (measured
+					IR)
+				</button>
 			{/if}
 			<span class="spacer"></span>
 			{#if curve.smoothed.length}
 				<button
 					class="legend-item"
 					class:off={!app.smoothedView}
-					onclick={() => (app.smoothedView = !app.smoothedView)}>Smoothed</button
+					onclick={() => (app.smoothedView = !app.smoothedView)}
 				>
+					Smoothed
+				</button>
 			{/if}
 		</div>
 		{#if curve.eq_source === "convolver"}
@@ -89,9 +94,10 @@
 			</div>
 		{:else if !convolutionActive(device)}
 			<div class="hint">
-				No convolver is active: AutoEq impulse responses exist for 44.1 and 48 kHz, and
-				“{device.name}” is mixing at {(device.sample_rate / 1000).toFixed(1)} kHz. Set the
-				device to 44.1 or 48 kHz in Windows sound settings to enable EQ.
+				No convolver is active: AutoEq impulse responses exist for 44.1 and 48 kHz, and “{
+					device.name
+				}” is mixing at {(device.sample_rate / 1000).toFixed(1)} kHz. Set the device to 44.1 or 48
+				kHz in Windows sound settings to enable EQ.
 			</div>
 		{/if}
 	{/if}

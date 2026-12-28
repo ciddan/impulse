@@ -12,9 +12,11 @@
 
 <input
 	type="search"
-	placeholder={app.indexLoading
-		? "Loading AutoEq database…"
-		: `Search ${app.groups.length.toLocaleString()} headphones…`}
+	placeholder={
+		app.indexLoading
+			? "Loading AutoEq database…"
+			: `Search ${app.groups.length.toLocaleString()} headphones…`
+	}
 	bind:value={app.query}
 	disabled={app.indexLoading || !status.eapo.installed}
 />
@@ -50,12 +52,15 @@
 						<span class="sub">
 							{g.variants[0].source} · {g.variants[0].form}
 							{#if g.variants.length > 1}
-								· <button
+								·
+								<button
 									class="link"
 									onclick={() =>
-										(app.expandedResult = app.expandedResult === g.name ? null : g.name)}
-									>{g.variants.length} sources</button
+										(app.expandedResult = app.expandedResult === g.name ? null : g.name)
+									}
 								>
+									{g.variants.length} sources
+								</button>
 							{/if}
 						</span>
 					</div>
