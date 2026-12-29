@@ -38,6 +38,7 @@ pub struct Widgets {
     at_login: adw::SwitchRow,
     trim: Slider,
     headroom: Slider,
+    limiter: adw::SwitchRow,
     surround: SurroundPage,
 }
 
@@ -162,7 +163,7 @@ impl Widgets {
         let headroom = slider("Headroom", gain::HEADROOM_DB, 0.5, decibels, Msg::Headroom);
         headroom
             .row
-            .set_subtitle("For all headphones, against clipping");
+            .set_subtitle("Lowers everything. Not needed while the limiter is on");
         let switch = |title, subtitle, msg: fn(bool) -> Msg| {
             let row = adw::SwitchRow::builder()
                 .title(title)
@@ -181,10 +182,16 @@ impl Widgets {
             "Lowers the level by as much as the bass is boosted",
             Msg::Compensate,
         );
+        let limiter = switch(
+            "Limiter",
+            "Turns down only the moments that are too loud to play without distortion",
+            Msg::Limiter,
+        );
         let at_login = switch("Start at login", "", Msg::AtLogin);
         let group = adw::PreferencesGroup::builder().title("Level").build();
         group.add(&trim.row);
         group.add(&headroom.row);
+        group.add(&limiter);
         group.add(&compensate);
         details.append(&group);
         let group = adw::PreferencesGroup::new();
@@ -211,6 +218,7 @@ impl Widgets {
             at_login,
             trim,
             headroom,
+            limiter,
             surround,
         }
     }
@@ -237,6 +245,7 @@ impl Widgets {
         self.quiet.set(true);
         self.enabled.set_active(settings.enabled);
         self.compensate.set_active(settings.compensate_shelf);
+        self.limiter.set_active(settings.limiter);
         self.at_login.set_active(settings.at_login);
         // The guard keeps it silent until the EQ is there.
         self.at_login

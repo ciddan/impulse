@@ -36,6 +36,7 @@ pub enum Msg {
     BassFc(f64),
     Compensate(bool),
     Headroom(f64),
+    Limiter(bool),
     Trim(f64),
     FindHeadphones,
     ChooseFile(Output),
@@ -326,6 +327,10 @@ impl Component for App {
                 self.settings.headroom_db = v as f32;
                 self.commit(widgets);
             }
+            Msg::Limiter(on) => {
+                self.settings.limiter = on;
+                self.commit(widgets);
+            }
             Msg::Compensate(on) => {
                 self.settings.compensate_shelf = on;
                 self.commit(widgets);
@@ -361,9 +366,7 @@ impl Component for App {
                 }
             }
             Msg::SurroundOn => {
-                if self.settings.turn_surround_on() {
-                    widgets.say("Headroom is lower now, so loud film scenes don't distort");
-                }
+                self.settings.surround = true;
                 self.commit(widgets);
                 // Otherwise there would be no sound after logging in, until
                 // Impulse is opened.

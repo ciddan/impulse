@@ -25,16 +25,6 @@ fn tone_db(x: &[f64], f: u32) -> f64 {
     20.0 * (tone(x, f) / TONE_LEVEL).log10()
 }
 
-/// PipeWire resamples a headphone's EQ file when there is none at its rate, which
-/// AutoEq only has for 44.1 and 48 kHz. That costs a little accuracy.
-fn tolerance_db() -> f64 {
-    if [44100, 48000].contains(&rate()) {
-        0.03
-    } else {
-        0.25
-    }
-}
-
 fn expect(what: &str, second: &[[f64; 2]], wanted: impl Fn(f64) -> f64, right_db: f64) {
     let mut errors = Vec::new();
     for (ch, extra) in [(0, 0.0), (1, right_db)] {
@@ -81,7 +71,10 @@ fn headphone_eq_on_a_private_pipewire() {
     }
     wav.finalize().unwrap();
 
-    let mut settings = Settings::default();
+    let mut settings = Settings {
+        headroom_db: -3.0,
+        ..Settings::default()
+    };
     add(&mut settings, &data, "fake_a", "first", 300.0);
     add(&mut settings, &data, "fake_a", "second", 3000.0);
     // Unplugged headphones mustn't get in the way.

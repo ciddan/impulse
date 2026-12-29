@@ -20,6 +20,16 @@ pub fn rate() -> u32 {
     std::env::var("IMPULSE_TEST_RATE").map_or(48000, |r| r.parse().unwrap())
 }
 
+/// PipeWire resamples a headphone's EQ file when there is none at its rate, which
+/// AutoEq only has for 44.1 and 48 kHz. That costs a little accuracy.
+pub fn tolerance_db() -> f64 {
+    if [44100, 48000].contains(&rate()) {
+        0.03
+    } else {
+        0.25
+    }
+}
+
 pub fn tools_present() -> bool {
     for tool in [
         "pipewire",

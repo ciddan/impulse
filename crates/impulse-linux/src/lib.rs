@@ -8,6 +8,7 @@ pub mod filter_chain;
 pub mod gate;
 pub mod graph;
 pub mod guard;
+pub mod limiter;
 pub mod login;
 pub mod pipewire;
 pub mod profiles;

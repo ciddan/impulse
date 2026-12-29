@@ -12,19 +12,25 @@ use crate::filter_chain::Chain;
 /// the block of audio PipeWire may already be working on.
 pub const FADE_MS: u64 = 150;
 const FADE_SECS: f64 = 0.06;
-const FADE_RATES: [u32; 6] = [44100, 48000, 88200, 96000, 176400, 192000];
+/// The sample rates PipeWire may run at.
+pub const RATES: [u32; 6] = [44100, 48000, 88200, 96000, 176400, 192000];
 
-/// Impulse responses that turn a step into a smooth fade. PipeWire's own lowpass
-/// can't do this accurately: that slow, rounding alone shifts the level by up to
-/// a decibel, differently at every sample rate.
+/// Impulse responses that turn a step into a smooth fade.
 pub fn fade_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    window_files(dir, "fade", FADE_SECS)
+}
+
+/// Impulse responses that smooth a control signal over `secs`, for each sample
+/// rate. PipeWire's own lowpass can't do this accurately: that slow, rounding
+/// alone shifts the level by up to a decibel, differently at every sample rate.
+pub fn window_files(dir: &Path, name: &str, secs: f64) -> Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-    FADE_RATES
+    RATES
         .iter()
         .map(|&rate| {
-            let file = dir.join(format!("fade_{rate}.wav"));
+            let file = dir.join(format!("{name}_{rate}.wav"));
             if !file.is_file() {
-                let len = (rate as f64 * FADE_SECS) as usize;
+                let len = (rate as f64 * secs) as usize;
                 let window = |n: usize| {
                     1.0 - (std::f64::consts::TAU * (n + 1) as f64 / (len + 1) as f64).cos()
                 };

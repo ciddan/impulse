@@ -13,11 +13,6 @@ use serde::{Deserialize, Serialize};
 
 pub const TRIM_DB: (f32, f32) = (-24.0, 0.0);
 
-/// The headroom that keeps the loudest film scenes from clipping. All channels
-/// at once are louder than stereo gets. Measured with the explosions in Blade
-/// Runner 2049 and Oppenheimer: they peak at -4 and 0 dBFS with this.
-pub const FILM_HEADROOM_DB: f32 = -8.0;
-
 /// A pair of headphones and the output they are plugged into.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Headphones {
@@ -126,10 +121,17 @@ pub struct Settings {
     #[serde(skip)]
     pub listen: Listen,
     pub headroom_db: f32,
+    /// Turn down only the moments that would clip: see [`crate::limiter`].
+    #[serde(default = "yes")]
+    pub limiter: bool,
     pub compensate_shelf: bool,
     pub headphones: Vec<Headphones>,
     /// Output -> key of the headphones in use there.
     pub active: BTreeMap<String, String>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -140,7 +142,9 @@ impl Default for Settings {
             space: Space::default(),
             at_login: false,
             listen: Listen::default(),
-            headroom_db: gain::DEFAULT_HEADROOM_DB,
+            // The limiter makes it unnecessary.
+            headroom_db: 0.0,
+            limiter: true,
             compensate_shelf: true,
             headphones: Vec::new(),
             active: BTreeMap::new(),
@@ -248,17 +252,6 @@ impl Settings {
             h.profile.0.bass_gain_db,
         );
         (headroom + h.trim_db).min(0.0)
-    }
-
-    /// Turn Surround on, with enough headroom for films. True if that had to be
-    /// lowered.
-    pub fn turn_surround_on(&mut self) -> bool {
-        let lower = self.headroom_db > FILM_HEADROOM_DB;
-        if lower {
-            self.headroom_db = FILM_HEADROOM_DB;
-        }
-        self.surround = true;
-        lower
     }
 }
 
@@ -412,21 +405,11 @@ pub(crate) mod tests {
         let mut h = headphones("dac", "x");
         h.profile.0.bass_gain_db = 6.0;
         h.trim_db = -1.0;
-        assert_eq!(s.pre_gain_db(&h), -10.0);
+        assert_eq!(s.pre_gain_db(&h), -7.0);
         s.surround = true;
-        assert_eq!(s.pre_gain_db(&h), -10.0, "Surround has no cut of its own");
+        assert_eq!(s.pre_gain_db(&h), -7.0, "Surround has no cut of its own");
         s.headroom_db = 5.0;
         h.profile.0.bass_gain_db = 0.0;
         assert_eq!(s.pre_gain_db(&h), 0.0);
-    }
-
-    #[test]
-    fn surround_makes_room_for_films_where_the_user_sees_it() {
-        let mut s = Settings::default();
-        assert!(s.turn_surround_on());
-        assert_eq!((s.surround, s.headroom_db), (true, FILM_HEADROOM_DB));
-        s.headroom_db = -12.0;
-        assert!(!s.turn_surround_on(), "more is fine");
-        assert_eq!(s.headroom_db, -12.0);
     }
 }

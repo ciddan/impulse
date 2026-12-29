@@ -89,6 +89,7 @@ fn every_channel_is_heard_where_it_belongs() {
         add_recording(&data, name, &recording(head));
     }
     let mut settings = Settings {
+        headroom_db: -3.0,
         surround: true,
         ..Settings::default()
     };

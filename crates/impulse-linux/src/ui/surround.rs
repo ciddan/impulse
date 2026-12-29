@@ -7,7 +7,7 @@ use impulse_core::ash;
 use relm4::adw::prelude::*;
 use relm4::{adw, gtk, Sender};
 
-use impulse_linux::settings::{Listen, Settings, Space, FILM_HEADROOM_DB};
+use impulse_linux::settings::{Listen, Settings, Space};
 
 use super::app::Msg;
 use super::picker::{self, matches, Closer, Line};
@@ -143,17 +143,16 @@ impl SurroundPage {
         self.compare.set_active_name(listen.map(|c| c.1));
         self.quiet.set(false);
 
-        self.enabled.set_subtitle(
-            if settings.surround && settings.headroom_db > FILM_HEADROOM_DB {
-                "Loud film scenes may distort. Set Headroom to −8 dB on the Headphones tab to prevent that."
+        self.enabled
+            .set_subtitle(if settings.surround && !settings.limiter {
+                "Loud film scenes may distort. The limiter on the Headphones tab prevents that."
             } else if settings.surround {
                 "Films with 5.1 or 7.1 sound play all around you"
             } else if possible {
                 "Hear films with 5.1 or 7.1 sound all around you"
             } else {
                 "Add your headphones in the Headphones tab first"
-            },
-        );
+            });
         self.enabled.set_sensitive(possible || settings.surround);
         self.compare_group.set_visible(settings.surround);
 

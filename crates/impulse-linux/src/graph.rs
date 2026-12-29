@@ -5,9 +5,11 @@
 //!
 //! ```text
 //! in ─┬─ convolver ─┬─ shelf a ─ × gate a ─┐
-//!     │  (per pair) └─ shelf b ─ × gate b ─┼─ sum ─ out
+//!     │  (per pair) └─ shelf b ─ × gate b ─┼─ sum ─ limiter ─ out
 //!     └────────────────────────── × gate off ─┘
 //! ```
+//!
+//! The limiter comes last, so nothing before it can make the output clip.
 //!
 //! Setting a gain or a shelf directly makes a click. So each gate is a smoothed
 //! control signal, and a shelf is only ever changed while its gate is closed:
@@ -24,6 +26,7 @@ use serde_json::json;
 use crate::engine::close;
 use crate::filter_chain::{Chain, Controls, Filter, Name, OUT_SUFFIX};
 use crate::gate::{self, gated, Gates};
+use crate::limiter;
 use crate::settings::{profile_dir, Settings};
 
 struct Pair {
@@ -37,6 +40,8 @@ struct Pair {
 pub struct Graph {
     device: String,
     fades: Vec<PathBuf>,
+    smoothing: Vec<PathBuf>,
+    limit: bool,
     pairs: Vec<Pair>,
     /// Loudness-matched level for when the EQ is off.
     off_gain: f32,
@@ -89,6 +94,8 @@ impl Graph {
         Ok(Some(Self {
             device: device.into(),
             fades: gate::fade_files(&data_dir.join("engine"))?,
+            smoothing: limiter::smoothing_files(&data_dir.join("engine"))?,
+            limit: settings.limiter,
             off_gain: linear(off_db.min(0.0)),
             active: active.filter(|_| settings.enabled),
             shelves: on_device.iter().map(|h| h.shelf()).collect(),
@@ -108,7 +115,7 @@ impl Filter for Graph {
 
     fn name(&self) -> String {
         let mut name = Name::new(NAME_PREFIX);
-        name.add("1"); // graph version
+        name.add("2"); // graph version
         name.add(&self.device);
         for p in &self.pairs {
             name.add(&p.key);
@@ -155,6 +162,7 @@ impl Filter for Graph {
             0.0
         };
         out.insert(gate::control("off"), off);
+        out.extend([limiter::control(self.limit)]);
         out
     }
 
@@ -192,8 +200,14 @@ impl Filter for Graph {
                     parts.push(part);
                 }
             }
-            chain.sum(parts, &format!("out_{side}"));
+            chain.sum(parts, &format!("mix_{side}"));
         }
+        limiter::add(
+            &mut chain,
+            &self.smoothing,
+            ["mix_l", "mix_r"],
+            ["out_l", "out_r"],
+        );
         let name = self.name();
         let output = &self.device;
         chain.config(
@@ -259,7 +273,10 @@ mod tests {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/test-files/linux")
             .join(test);
-        let mut s = Settings::default();
+        let mut s = Settings {
+            headroom_db: -3.0,
+            ..Settings::default()
+        };
         for name in ["one", "two"] {
             let h = headphones("dac", name);
             let folder = profile_dir(&dir, &h);
@@ -330,6 +347,7 @@ mod tests {
         let name = graph(&s, &dir).name();
         s.headroom_db = -9.0;
         s.enabled = false;
+        s.limiter = false;
         s.active_on_mut("dac").unwrap().profile.0.bass_gain_db = 5.0;
         assert_eq!(graph(&s, &dir).name(), name);
         let key = s.active["dac"].clone();
