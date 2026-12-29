@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/impulse-core", "src-tauri"]
-# The Windows app only compiles for Windows, so plain `cargo test` covers what
-# builds everywhere.
+members = ["crates/impulse-core", "crates/impulse-linux", "src-tauri"]
+# The apps only compile for their own system, so plain `cargo test` covers what
+# builds everywhere. For the Linux app: `cargo run -p impulse-linux`.
 default-members = ["crates/impulse-core"]

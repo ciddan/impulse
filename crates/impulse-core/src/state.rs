@@ -7,10 +7,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::gain::{self, BASS_FC_HZ, BASS_GAIN_DB, HEADROOM_DB};
+use crate::gain::{
+    self, BASS_FC_HZ, BASS_GAIN_DB, DEFAULT_BASS_FC_HZ, DEFAULT_HEADROOM_DB, HEADROOM_DB,
+};
 
 fn default_bass_fc() -> f32 {
-    350.0
+    DEFAULT_BASS_FC_HZ
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -27,8 +29,22 @@ pub struct AssignedProfile {
     pub bass_fc: f32,
 }
 
+impl AssignedProfile {
+    /// A profile with its EQ files, and no bass shelf.
+    pub fn new(source: &str, form: &str, name: &str) -> Self {
+        Self {
+            source: source.into(),
+            form: form.into(),
+            name: name.into(),
+            has_ir: true,
+            bass_gain_db: 0.0,
+            bass_fc: DEFAULT_BASS_FC_HZ,
+        }
+    }
+}
+
 fn default_headroom() -> f32 {
-    -3.0
+    DEFAULT_HEADROOM_DB
 }
 
 fn default_true() -> bool {

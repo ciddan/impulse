@@ -1,0 +1,13 @@
+//! Impulse on Linux. The EQ runs in PipeWire, in its own background service per
+//! output device, so it carries on when the window is closed.
+#![cfg(target_os = "linux")]
+
+pub mod engine;
+pub mod filter_chain;
+pub mod graph;
+pub mod guard;
+pub mod pipewire;
+pub mod profiles;
+pub mod settings;
+pub mod status;
+pub mod worker;

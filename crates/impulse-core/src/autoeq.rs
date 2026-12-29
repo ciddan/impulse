@@ -130,7 +130,8 @@ fn parse_index(body: &str) -> Vec<HeadphoneEntry> {
             continue;
         };
         let after_link = &rest[link_start + 4..];
-        let Some(close) = after_link.find(')') else {
+        // Names can have brackets of their own.
+        let Some(close) = after_link.rfind(") by ").or_else(|| after_link.rfind(')')) else {
             continue;
         };
         let path = percent_decode(&after_link[..close]);
@@ -343,6 +344,16 @@ pub async fn download_profile(source: &str, form: &str, name: &str) -> Result<Pr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn index_keeps_brackets_in_names() {
+        let entries = parse_index(
+            "- [Maxwell (Audeze preset)](./K/over-ear/Maxwell%20(Audeze%20preset)) by K\n\
+             - [A (b)](./K/over-ear/A%20(b))\n",
+        );
+        let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["A (b)", "Maxwell (Audeze preset)"]);
+    }
 
     #[test]
     fn index_lists_profiles_by_name_with_the_best_source_first() {
