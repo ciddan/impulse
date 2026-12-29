@@ -35,6 +35,7 @@ pub struct Widgets {
     bass: Slider,
     bass_fc: Slider,
     compensate: adw::SwitchRow,
+    at_login: adw::SwitchRow,
     trim: Slider,
     headroom: Slider,
     surround: SurroundPage,
@@ -162,20 +163,32 @@ impl Widgets {
         headroom
             .row
             .set_subtitle("For all headphones, against clipping");
-        let compensate = adw::SwitchRow::builder()
-            .title("Prevent distortion from bass boost")
-            .subtitle("Lowers the level by as much as the bass is boosted")
-            .build();
-        let (s, q) = (input.clone(), quiet.clone());
-        compensate.connect_active_notify(move |w| {
-            if !q.get() {
-                s.emit(Msg::Compensate(w.is_active()));
-            }
-        });
+        let switch = |title, subtitle, msg: fn(bool) -> Msg| {
+            let row = adw::SwitchRow::builder()
+                .title(title)
+                .subtitle(subtitle)
+                .build();
+            let (s, q) = (input.clone(), quiet.clone());
+            row.connect_active_notify(move |w| {
+                if !q.get() {
+                    s.emit(msg(w.is_active()));
+                }
+            });
+            row
+        };
+        let compensate = switch(
+            "Prevent distortion from bass boost",
+            "Lowers the level by as much as the bass is boosted",
+            Msg::Compensate,
+        );
+        let at_login = switch("Start at login", "", Msg::AtLogin);
         let group = adw::PreferencesGroup::builder().title("Level").build();
         group.add(&trim.row);
         group.add(&headroom.row);
         group.add(&compensate);
+        details.append(&group);
+        let group = adw::PreferencesGroup::new();
+        group.add(&at_login);
         details.append(&group);
         page.append(&details);
 
@@ -195,6 +208,7 @@ impl Widgets {
             bass,
             bass_fc,
             compensate,
+            at_login,
             trim,
             headroom,
             surround,
@@ -223,6 +237,14 @@ impl Widgets {
         self.quiet.set(true);
         self.enabled.set_active(settings.enabled);
         self.compensate.set_active(settings.compensate_shelf);
+        self.at_login.set_active(settings.at_login);
+        // The guard keeps it silent until the EQ is there.
+        self.at_login
+            .set_subtitle(if settings.surround && !settings.at_login {
+                "With Surround on, you won't hear anything after logging in until you open Impulse"
+            } else {
+                "Your headphones sound right as soon as you log in, without opening Impulse"
+            });
         self.quiet.set(false);
         self.enabled.set_visible(current.is_some());
 

@@ -16,7 +16,7 @@ use impulse_linux::settings::{
     config_home, data_dir, data_home, Headphones, Listen, Removed, Settings,
 };
 use impulse_linux::status::{Guard, Sound};
-use impulse_linux::{guard, profiles, spaces, worker};
+use impulse_linux::{guard, login, profiles, spaces, worker};
 
 use super::add::{self, Choice};
 use super::surround;
@@ -59,6 +59,8 @@ pub enum Msg {
     /// Pick a recording of one's own. It gets used as the message says.
     ChooseRecording(fn(Option<String>) -> Msg),
     AddRecording(PathBuf, fn(Option<String>) -> Msg),
+    /// Set up the sound at login, or not.
+    AtLogin(bool),
     Close,
 }
 
@@ -71,6 +73,7 @@ pub enum Done {
     /// A recording is here, so this can happen.
     Fetched(Result<()>, Msg),
     OwnRecording(Result<Msg>),
+    AtLogin(bool, Result<()>),
 }
 
 impl std::fmt::Debug for Done {
@@ -142,6 +145,14 @@ impl App {
             .oneshot_command(async move { Done::Fetched(spaces::fetch(&dir, &name).await, then) });
     }
 
+    fn set_at_login(&self, sender: &ComponentSender<Self>, on: bool) {
+        sender.spawn_oneshot_command(move || {
+            let program = std::env::current_exe().map_err(Into::into);
+            let result = program.and_then(|p| login::set(&config_home(), &p, on));
+            Done::AtLogin(on, result)
+        });
+    }
+
     fn load_curves(&mut self, sender: &ComponentSender<Self>) {
         let Some(h) = self.sound.headphones(&self.settings).cloned() else {
             return;
@@ -197,6 +208,13 @@ impl Component for App {
                 model.settings = settings;
                 model.apply();
                 model.watch(&sender);
+                if model.settings.at_login {
+                    // The app may have moved.
+                    model.set_at_login(&sender, true);
+                }
+                if model.settings.surround && !guard::installed(&data_home(), &config_home()) {
+                    surround::ask_update(&root, sender.input_sender());
+                }
             }
             // Carrying on would replace the file, so stop here instead.
             Err(e) => widgets.show_broken_settings(&e),
@@ -219,7 +237,7 @@ impl Component for App {
     ) {
         match msg {
             Msg::Sound(sound) => {
-                // WirePlumber forgets what to guard when it restarts.
+                // After setting up, WirePlumber doesn't know yet what to guard.
                 let forgotten = sound.guard == Guard::Idle && self.sound.guard != Guard::Idle;
                 self.sound = sound;
                 if self.settings.surround && forgotten {
@@ -347,6 +365,9 @@ impl Component for App {
             Msg::SurroundOn => {
                 self.settings.surround = true;
                 self.commit(widgets);
+                // Otherwise there would be no sound after logging in, until
+                // Impulse is opened.
+                sender.input(Msg::AtLogin(true));
             }
             Msg::SetUp => {
                 widgets.busy(true);
@@ -362,6 +383,11 @@ impl Component for App {
                 self.settings.surround = false;
                 self.settings.listen = Listen::Space;
                 self.commit(widgets);
+            }
+            Msg::AtLogin(on) => {
+                self.settings.at_login = on;
+                self.commit(widgets);
+                self.set_at_login(&sender, on);
             }
             Msg::ChooseRoom => {
                 let own = spaces::own(&self.data_dir);
@@ -491,6 +517,12 @@ impl Component for App {
             }
             Done::OwnRecording(Ok(then)) => sender.input(then),
             Done::OwnRecording(Err(e)) => widgets.say(&format!("{e:#}")),
+            Done::AtLogin(_, Ok(())) => {}
+            Done::AtLogin(on, Err(e)) => {
+                self.settings.at_login = !on;
+                self.commit(widgets);
+                widgets.say(&format!("Couldn't change what happens at login: {e:#}"));
+            }
             Done::StartMonitor => {
                 self.watch(&sender);
                 self.apply();

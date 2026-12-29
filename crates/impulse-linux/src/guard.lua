@@ -6,7 +6,9 @@
 -- it to come back instead of going past it, which would be suddenly and
 -- dangerously loud.
 --
--- Impulse lists the guarded outputs in the "default" metadata.
+-- Impulse lists the guarded outputs in the "default" metadata. The list is also
+-- kept on disk, so that after logging in nothing is loud before Impulse has set
+-- up the filters again.
 
 local lutils = require ("linking-utils")
 local cutils = require ("common-utils")
@@ -19,9 +21,12 @@ local function starts (name, prefix)
   return string.sub (name or "", 1, #prefix) == prefix
 end
 
+local state = State ("impulse-guard")
+local kept = state:load ()
+
 local function guarded (name)
   local metadata = cutils.get_default_metadata_object ()
-  local value = metadata and metadata:find (0, KEY)
+  local value = metadata and metadata:find (0, KEY) or kept [KEY]
   local ok, list = pcall (function () return value and Json.Raw (value):parse () end)
   if ok and type (list) == "table" then
     for _, output in ipairs (list) do
@@ -112,12 +117,21 @@ SimpleEventHook {
     },
   },
   execute = function (event)
+    -- It has no value when WirePlumber is stopping, which isn't Impulse's doing.
+    local value = event:get_subject ():find (0, KEY)
+    if value and value ~= kept [KEY] then
+      kept [KEY] = value
+      state:save (kept)
+    end
     event:get_source ():call ("schedule-rescan", "linking")
   end
 }:register ()
 
 -- Lets Impulse see that the guard is in place. The metadata may be there already.
 local function announce (metadata)
+  if kept [KEY] and not metadata:find (0, KEY) then
+    metadata:set (0, KEY, "Spa:String:JSON", kept [KEY])
+  end
   metadata:set (0, KEY .. ".version", "Spa:String", "1")
 end
 

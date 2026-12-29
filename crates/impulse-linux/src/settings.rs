@@ -122,6 +122,9 @@ pub struct Settings {
     pub surround: bool,
     #[serde(default)]
     pub space: Space,
+    /// Whether the sound is set up at login: see [`crate::login`].
+    #[serde(default)]
+    pub at_login: bool,
     /// Never saved, so comparing can't be left on by accident.
     #[serde(skip)]
     pub listen: Listen,
@@ -138,6 +141,7 @@ impl Default for Settings {
             enabled: true,
             surround: false,
             space: Space::default(),
+            at_login: false,
             listen: Listen::default(),
             headroom_db: gain::DEFAULT_HEADROOM_DB,
             compensate_shelf: true,

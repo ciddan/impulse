@@ -339,8 +339,22 @@ pub fn ask_set_up(parent: &impl IsA<gtk::Widget>, input: &Sender<Msg>) {
         "Set Up Surround?",
         "Impulse adds a small script to WirePlumber, the part of your system that decides where \
          sound goes. It sends films through Surround, and keeps sound silent instead of too loud \
-         if the EQ ever stops.\n\nSound stops for a moment.",
+         if the EQ ever stops. From now on, it also works as soon as you log in.\n\nSound stops for a \
+         moment.",
         "Set Up",
+        input,
+        || Msg::SetUp,
+    );
+}
+
+/// The script WirePlumber has is from another version of the app.
+pub fn ask_update(parent: &impl IsA<gtk::Widget>, input: &Sender<Msg>) {
+    ask(
+        parent,
+        "Update Surround?",
+        "Impulse needs to update the small script that sends films through Surround. From now on, \
+         it also works as soon as you log in.\n\nSound stops for a moment.",
+        "Update",
         input,
         || Msg::SetUp,
     );

@@ -121,6 +121,12 @@ pub fn private_pipewire(dir: &Path) -> Running {
     std::env::remove_var("DBUS_SESSION_BUS_ADDRESS");
 
     let mut running = Running(Vec::new());
+    log_in(&mut running, dir);
+    running
+}
+
+/// Start PipeWire and WirePlumber, as happens at login.
+pub fn log_in(running: &mut Running, dir: &Path) {
     running.start("pipewire", &[], &dir.join("pipewire.log"));
     sleep(Duration::from_millis(700));
     running.start("wireplumber", &[], &dir.join("wireplumber.log"));
@@ -136,7 +142,6 @@ pub fn private_pipewire(dir: &Path) -> Running {
         ["fake_a", "fake_b"],
         "a real output is visible: stopping"
     );
-    running
 }
 
 /// One-pole lowpass at `corner` Hz, halved: a stand-in for a headphone's EQ.
@@ -323,4 +328,43 @@ impl Recorded {
     pub fn treble_peak(&self, from: f64, to: f64) -> f64 {
         treble_peak(&self.left(from, to))
     }
+}
+
+/// Something to play that nobody can hear.
+pub fn write_silence(dir: &Path) -> PathBuf {
+    let file = dir.join("silence.wav");
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 48000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut wav = hound::WavWriter::create(&file, spec).unwrap();
+    for _ in 0..48000 * 2 * 40 {
+        wav.write_sample(0i16).unwrap();
+    }
+    wav.finalize().unwrap();
+    file
+}
+
+/// The nodes connected to an output.
+pub fn playing_to(output: &str) -> Vec<String> {
+    let out = Command::new("pw-link").arg("-l").output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut on_output = false;
+    let mut from = Vec::new();
+    for line in text.lines() {
+        if !line.starts_with(' ') {
+            on_output = line.starts_with(&format!("{output}:playback_FL"));
+        } else if let (true, Some(source)) = (on_output, line.trim().strip_prefix("|<- ")) {
+            from.push(source.split(':').next().unwrap().to_string());
+        }
+    }
+    from
+}
+
+/// The outputs that stay silent without their filter.
+pub fn guarded() -> Vec<String> {
+    let snapshot = Snapshot::now().unwrap();
+    snapshot.guarded().into_iter().map(Into::into).collect()
 }
