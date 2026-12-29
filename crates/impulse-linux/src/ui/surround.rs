@@ -79,7 +79,7 @@ impl SurroundPage {
         });
         let compare_group = adw::PreferencesGroup::builder()
             .title("Compare")
-            .description("About equally loud. Closing the window goes back to your settings.")
+            .description("Switch while a film plays to hear the difference")
             .build();
         compare_group.add(&compare);
         page.append(&compare_group);
@@ -89,17 +89,17 @@ impl SurroundPage {
             .use_markup(false)
             .build();
         open(&room, || Msg::ChooseRoom);
-        let amount = slider("Amount", Msg::RoomAmount);
-        let voices = slider("Voices", Msg::RoomVoices);
-        voices.row.set_subtitle("Their share of the room");
+        let amount = slider("Amount of echo", Msg::RoomAmount);
+        let voices = slider("Echo on voices", Msg::RoomVoices);
+        voices.row.set_subtitle("Lower makes speech clearer");
         let bass = adw::SwitchRow::builder()
             .title("Room bass")
-            .subtitle("Fuller, but can boom in loud scenes")
+            .subtitle("Deeper sound, but loud scenes can boom")
             .build();
         switch(&bass, Msg::RoomBass);
         let group = adw::PreferencesGroup::builder()
             .title("Room")
-            .description("Echo from a real room, on top of where the sounds are")
+            .description("Adds the echo of a real room, so films sound less like headphones")
             .build();
         group.add(&room);
         group.add(&amount.row);
@@ -114,7 +114,7 @@ impl SurroundPage {
         open(&head, || Msg::ChooseHead);
         let group = adw::PreferencesGroup::builder()
             .title("Head")
-            .description("Pick the one that makes it easiest to hear where sounds are")
+            .description("Your head and ears shape how you hear direction. Try each one, and keep the one where sounds seem to come from the right place.")
             .build();
         group.add(&head);
         page.append(&group);
@@ -143,15 +143,13 @@ impl SurroundPage {
         self.compare.set_active_name(listen.map(|c| c.1));
         self.quiet.set(false);
 
-        self.enabled
-            .set_subtitle(&if !possible && !settings.surround {
-                "Add headphones for this output first".into()
-            } else if settings.surround {
-                let less = -SURROUND_MATCH_DB;
-                format!("Everything else plays {less:.0} dB quieter, to be as loud as films")
-            } else {
-                "Hear films with 5.1 or 7.1 sound all around you".into()
-            });
+        self.enabled.set_subtitle(if settings.surround {
+            "Music and other sounds play quieter, to match films"
+        } else if possible {
+            "Hear films with 5.1 or 7.1 sound all around you"
+        } else {
+            "Add your headphones in the Headphones tab first"
+        });
         self.enabled.set_sensitive(possible || settings.surround);
         self.compare_group.set_visible(settings.surround);
 
@@ -210,12 +208,12 @@ fn rooms(own: Vec<String>) -> Vec<Item> {
     let none = Item {
         id: None,
         name: NO_ROOM.into(),
-        about: "Only where the sounds are".into(),
+        about: "No added echo".into(),
     };
     let all = ash::ROOMS.iter().map(|r| Item {
         id: Some(r.id.into()),
         name: r.name.into(),
-        about: format!("{:.2} s echo · {}", r.echo_ms as f32 / 1000.0, r.kind),
+        about: format!("Echo lasts {:.2} s · {}", r.echo_ms as f32 / 1000.0, r.kind),
     });
     [none]
         .into_iter()
@@ -280,7 +278,7 @@ fn choose(
         s.emit(Msg::ChooseRecording(msg));
     });
     let group = adw::PreferencesGroup::builder()
-        .description("A HeSuVi recording with 14 channels")
+        .description("A WAV file made for HeSuVi, with 14 channels")
         .build();
     group.add(&file);
     let (s, c) = (input.clone(), closer.clone());
