@@ -55,7 +55,7 @@ fn source_rank(source: &str) -> u32 {
         .unwrap_or(SOURCE_PRIORITY.len() as u32)
 }
 
-fn client() -> Result<reqwest::Client> {
+pub(crate) fn client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .build()

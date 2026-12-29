@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use impulse_linux::engine::{Engine, Runner};
 use impulse_linux::pipewire::{set_default_output, Snapshot};
@@ -22,31 +22,9 @@ const TONE_LEVEL: f64 = 0.02;
 /// How much lower normal audio is while Surround is on.
 const MATCH_DB: f64 = SURROUND_MATCH_DB as f64;
 
-fn ir_db(corner: f64, f: f64) -> f64 {
-    let a = (-TAU * corner / 48000.0).exp();
-    let w = TAU * f / 48000.0;
-    let mag = 0.5 * (1.0 - a) / (1.0 - a * w.cos()).hypot(a * w.sin());
-    20.0 * mag.log10()
-}
-
-/// Level of a tone in dB relative to how it was played, over exactly a second.
+/// Level of a tone in dB relative to how it was played.
 fn tone_db(x: &[f64], f: u32) -> f64 {
-    let (mut re, mut im) = (0.0, 0.0);
-    for (n, v) in x.iter().enumerate() {
-        let w = TAU * f as f64 * n as f64 / x.len() as f64;
-        re += v * w.cos();
-        im += v * w.sin();
-    }
-    20.0 * (2.0 * re.hypot(im) / x.len() as f64 / TONE_LEVEL).log10()
-}
-
-/// Loudest sound far above the tones: what a click leaves behind.
-fn treble_peak(x: &[f64]) -> f64 {
-    let mut y = x.to_vec();
-    for _ in 0..10 {
-        y = y.windows(2).map(|w| (w[1] - w[0]) / 2.0).collect();
-    }
-    y.iter().fold(0.0, |m, v| m.max(v.abs()))
+    20.0 * (tone(x, f) / TONE_LEVEL).log10()
 }
 
 /// PipeWire resamples a headphone's EQ file when there is none at its rate, which
@@ -83,16 +61,17 @@ fn headphone_eq_on_a_private_pipewire() {
     let mut running = private_pipewire(&dir);
     let dir: PathBuf = dir.canonicalize().unwrap();
     let data = dir.join("data");
+    add_default_head(&data);
     let right = -20.0 * 2f64.log10();
 
-    let tone = dir.join("tone.wav");
+    let tones = dir.join("tone.wav");
     let spec = hound::WavSpec {
         channels: 2,
         sample_rate: rate(),
         bits_per_sample: 32,
         sample_format: hound::SampleFormat::Float,
     };
-    let mut wav = hound::WavWriter::create(&tone, spec).unwrap();
+    let mut wav = hound::WavWriter::create(&tones, spec).unwrap();
     for n in 0..rate() * 40 {
         let v: f64 = TONES
             .iter()
@@ -112,52 +91,18 @@ fn headphone_eq_on_a_private_pipewire() {
     let mut engine = Engine::new(data.clone(), Runner::Children(HashMap::new()));
     engine.apply(&settings).unwrap();
 
-    let recording = dir.join("out.wav");
     running.start(
         "pw-cat",
-        &["--playback", tone.to_str().unwrap()],
+        &["--playback", tones.to_str().unwrap()],
         &dir.join("play.log"),
     );
     sleep(Duration::from_millis(600));
-    let rate_arg = rate().to_string();
-    let record = |name: &str| {
-        vec![
-            "--record",
-            "--target",
-            "0",
-            "--rate",
-            &rate_arg,
-            "--channels",
-            "2",
-            "--format",
-            "f32",
-        ]
-        .into_iter()
-        .map(String::from)
-        .chain([dir.join(name).to_str().unwrap().to_string()])
-        .collect::<Vec<_>>()
-    };
-    let args = record("out.wav");
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    running.start("pw-cat", &args, &dir.join("record.log"));
-    sleep(Duration::from_millis(500));
-    for ch in ["FL", "FR"] {
-        let ok = Command::new("pw-link")
-            .args([format!("fake_a:monitor_{ch}"), format!("pw-cat:input_{ch}")])
-            .status()
-            .unwrap();
-        assert!(ok.success(), "couldn't listen to the fake output");
-    }
-
-    // The recording runs on; each step gets 1.7 s and is measured in its last second.
-    let started = Instant::now();
-    let mut marks = Vec::new();
-    let mut step = |engine: &mut Engine, s: &Settings| {
+    let mut tape = Tape::start(&mut running, &dir, "fake_a");
+    let step = |engine: &mut Engine, tape: &mut Tape, s: &Settings| {
         engine.apply(s).unwrap();
-        sleep(Duration::from_millis(1700));
-        marks.push(started.elapsed().as_secs_f64());
+        tape.mark();
     };
-    step(&mut engine, &settings);
+    step(&mut engine, &mut tape, &settings);
     let filters = Snapshot::now().unwrap().filters();
     assert_eq!(filters.len(), 2);
     let playing: Vec<_> = filters
@@ -169,14 +114,14 @@ fn headphone_eq_on_a_private_pipewire() {
 
     let first = settings.on_device("fake_a").next().unwrap().key();
     settings.active.insert("fake_a".into(), first);
-    step(&mut engine, &settings);
+    step(&mut engine, &mut tape, &settings);
     settings
         .active_on_mut("fake_a")
         .unwrap()
         .profile
         .0
         .bass_gain_db = 6.0;
-    step(&mut engine, &settings);
+    step(&mut engine, &mut tape, &settings);
     // A slider being dragged.
     for gain in [5.0, 3.0, 0.0, -4.0, -8.0] {
         settings
@@ -187,40 +132,28 @@ fn headphone_eq_on_a_private_pipewire() {
             .bass_gain_db = gain;
         engine.apply(&settings).unwrap();
     }
-    step(&mut engine, &settings);
+    step(&mut engine, &mut tape, &settings);
     settings.enabled = false;
-    step(&mut engine, &settings);
+    step(&mut engine, &mut tape, &settings);
     settings.enabled = true;
     settings.headroom_db = -10.0;
-    step(&mut engine, &settings);
+    step(&mut engine, &mut tape, &settings);
     settings.surround = true;
-    step(&mut engine, &settings);
+    step(&mut engine, &mut tape, &settings);
     // Also with the EQ off.
     settings.enabled = false;
-    step(&mut engine, &settings);
+    step(&mut engine, &mut tape, &settings);
     settings.enabled = true;
-    step(&mut engine, &settings);
+    step(&mut engine, &mut tape, &settings);
     let same = Snapshot::now().unwrap().filters();
     assert_eq!(filters, same, "live changes must not restart the filter");
-    let live_until = started.elapsed().as_secs_f64();
+    let live_until = tape.now();
     // Adding headphones needs a new filter.
     add(&mut settings, &data, "fake_a", "fourth", 800.0);
-    step(&mut engine, &settings);
+    step(&mut engine, &mut tape, &settings);
     assert_eq!(Snapshot::now().unwrap().filters().len(), 2);
-    let total = started.elapsed().as_secs_f64();
-    let pid = running.0.last().unwrap().id().to_string();
-    Command::new("kill").args(["-INT", &pid]).status().unwrap();
-    running.0.last_mut().unwrap().wait().unwrap();
-
-    let mut wav = hound::WavReader::open(&recording).unwrap();
-    let samples: Vec<f64> = wav.samples::<f32>().map(|s| s.unwrap() as f64).collect();
-    let frames: Vec<[f64; 2]> = samples.chunks(2).map(|c| [c[0], c[1]]).collect();
-    // Line the recording's end up with the clock.
-    let at = |t: f64| (frames.len() as f64 - (total - t) * rate() as f64) as usize;
-    let second = |i: usize| {
-        let end = at(marks[i]) - rate() as usize / 10;
-        &frames[end - rate() as usize..end]
-    };
+    let tape = tape.stop(&mut running);
+    let second = |i: usize| tape.second(i);
 
     let shelf = |gain: f32, f: f64| {
         impulse_core::gain::LowShelf::like_eapo(gain, 100.0).response_db(f as f32) as f64
@@ -277,10 +210,8 @@ fn headphone_eq_on_a_private_pipewire() {
         right,
     );
 
-    let left: Vec<f64> = frames.iter().map(|s| s[0]).collect();
-    let steady = second(1).iter().map(|s| s[0]).collect::<Vec<_>>();
-    let steady = treble_peak(&steady);
-    let live = treble_peak(&left[at(0.2)..at(live_until)]);
+    let steady = tape.treble_peak(tape.mark(1) - 1.0, tape.mark(1) - 0.1);
+    let live = tape.treble_peak(0.2, live_until);
     println!(
         "clicks: {:.1} dBFS while changing, {:.1} dBFS while not",
         20.0 * live.log10(),
@@ -288,10 +219,9 @@ fn headphone_eq_on_a_private_pipewire() {
     );
     assert!(live < 1e-5, "live changes click");
     // While the filter is replaced, sound may drop out but never get louder.
-    let loudest = |x: &[f64]| x.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    let swap = loudest(&left[at(live_until)..at(marks[9])]);
-    let after = loudest(&second(9).iter().map(|s| s[0]).collect::<Vec<_>>());
-    let before = loudest(&second(8).iter().map(|s| s[0]).collect::<Vec<_>>());
+    let swap = tape.peak(live_until, tape.mark(9));
+    let last_second = |n: usize| tape.peak(tape.mark(n) - 1.1, tape.mark(n) - 0.1);
+    let (before, after) = (last_second(8), last_second(9));
     println!("replacing the filter: peak {swap:.4}, before {before:.4}, after {after:.4}");
     assert!(
         swap <= before.max(after) * 1.05,
@@ -301,7 +231,7 @@ fn headphone_eq_on_a_private_pipewire() {
     // An app that picks the output itself goes through the filter all the same.
     running.start(
         "pw-cat",
-        &["--playback", "--target", "fake_a", tone.to_str().unwrap()],
+        &["--playback", "--target", "fake_a", tones.to_str().unwrap()],
         &dir.join("direct.log"),
     );
     sleep(Duration::from_millis(700));

@@ -14,6 +14,7 @@ use impulse_linux::status::{Row, Sound};
 use super::app::Msg;
 use super::chart::{legend, Chart};
 use super::slider::{decibels, hertz, Slider};
+use super::surround::SurroundPage;
 
 pub struct Widgets {
     view: adw::ToolbarView,
@@ -35,6 +36,7 @@ pub struct Widgets {
     compensate: adw::SwitchRow,
     trim: Slider,
     headroom: Slider,
+    surround: SurroundPage,
 }
 
 impl Widgets {
@@ -50,17 +52,25 @@ impl Widgets {
         let page = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(24)
-            .margin_top(12)
-            .margin_bottom(36)
-            .margin_start(12)
-            .margin_end(12)
             .build();
-        let clamp = adw::Clamp::builder().maximum_size(640).child(&page).build();
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .child(&clamp)
+        let surround = SurroundPage::new(input);
+        let stack = adw::ViewStack::builder().vexpand(true).build();
+        for (page, title, icon) in [
+            (&page, "Headphones", "audio-headphones-symbolic"),
+            (&surround.page, "Surround", "audio-speakers-symbolic"),
+        ] {
+            stack.add_titled_with_icon(&scrolling(page), None, title, icon);
+        }
+        let switcher = adw::ViewSwitcher::builder()
+            .stack(&stack)
+            .policy(adw::ViewSwitcherPolicy::Wide)
             .build();
-        view.set_content(Some(&scroller));
+        header.set_title_widget(Some(&switcher));
+        let top = clamped(12, 12);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&top);
+        content.append(&stack);
+        view.set_content(Some(&content));
         toasts.set_child(Some(&view));
         root.set_content(Some(&toasts));
 
@@ -83,7 +93,7 @@ impl Widgets {
         });
         let group = adw::PreferencesGroup::new();
         group.add(&now);
-        page.append(&group);
+        top.set_child(Some(&group));
 
         // Headphones
         let group = adw::PreferencesGroup::builder()
@@ -184,6 +194,7 @@ impl Widgets {
             compensate,
             trim,
             headroom,
+            surround,
         }
     }
 
@@ -205,6 +216,8 @@ impl Widgets {
         self.compensate.set_active(settings.compensate_shelf);
         self.quiet.set(false);
         self.enabled.set_visible(current.is_some());
+
+        self.surround.show(settings, current.is_some());
 
         let rows = sound.rows(settings);
         if rows != self.listed {
@@ -265,6 +278,26 @@ impl Widgets {
         toast.connect_button_clicked(move |_| s.emit(Msg::Undo(removed.clone())));
         self.toasts.add_toast(toast);
     }
+}
+
+/// Content no wider than is easy to read.
+fn clamped(margin_top: i32, margin_bottom: i32) -> adw::Clamp {
+    adw::Clamp::builder()
+        .maximum_size(640)
+        .margin_top(margin_top)
+        .margin_bottom(margin_bottom)
+        .margin_start(12)
+        .margin_end(12)
+        .build()
+}
+
+fn scrolling(page: &gtk::Box) -> gtk::ScrolledWindow {
+    let clamp = clamped(12, 36);
+    clamp.set_child(Some(page));
+    gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&clamp)
+        .build()
 }
 
 fn headphones_row(i: usize, of: &Row, input: &Sender<Msg>) -> adw::ActionRow {

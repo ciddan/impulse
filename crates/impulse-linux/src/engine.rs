@@ -1,8 +1,9 @@
 //! Makes PipeWire match the settings.
 //!
-//! Each output with headphones has one filter process, named after its
-//! contents. So what should be running and what is running can be compared by
-//! name, with nothing to remember between starts of the app.
+//! Each output with headphones has one filter process, and Surround has one that
+//! plays to them. They are named after their contents. So what should be running
+//! and what is running can be compared by name, with nothing to remember between
+//! starts of the app.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,8 +13,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 
-use crate::filter_chain::Controls;
-use crate::graph::{Graph, FADE_MS};
+use crate::films::Films;
+use crate::filter_chain::{Controls, Filter};
+use crate::gate::FADE_MS;
+use crate::graph::Graph;
 use crate::pipewire::{set_guarded, Snapshot};
 use crate::settings::{write_atomic, Settings};
 
@@ -129,6 +132,11 @@ impl Engine {
     /// call it away from the UI. One output failing doesn't hold up the others.
     pub fn apply(&mut self, settings: &Settings) -> Result<()> {
         let mut snapshot = Snapshot::now()?;
+        // Films count on the EQ being turned down for them, so Surround is the
+        // first to go and the last to come.
+        if !settings.surround {
+            self.stop_except(&snapshot.film_filters(), None);
+        }
         let mut devices: Vec<&str> = settings
             .headphones
             .iter()
@@ -172,14 +180,46 @@ impl Engine {
         }
         for old in snapshot.filters() {
             if !wanted.contains(&old) {
-                self.runner.stop(&old);
-                let _ = std::fs::remove_file(self.config_file(&old));
+                self.stop(&old);
             }
+        }
+        if settings.surround && !guarded.is_empty() {
+            self.apply_films(settings, &mut snapshot)?;
         }
         Ok(())
     }
 
-    fn apply_one(&mut self, graph: &Graph, present: bool, snapshot: &mut Snapshot) -> Result<()> {
+    fn apply_films(&mut self, settings: &Settings, snapshot: &mut Snapshot) -> Result<()> {
+        // The guard is also what keeps films from going past the EQ.
+        if !snapshot.guard_loaded() {
+            bail!("Surround isn't set up yet");
+        }
+        let films = Films::new(settings, &self.data_dir)?;
+        // It only connects while the output in use has headphones.
+        self.apply_one(&films, false, snapshot)?;
+        self.stop_except(&snapshot.film_filters(), Some(&films.name()));
+        Ok(())
+    }
+
+    fn stop_except(&mut self, names: &[String], keep: Option<&str>) {
+        for name in names {
+            if Some(name.as_str()) != keep {
+                self.stop(name);
+            }
+        }
+    }
+
+    fn stop(&mut self, name: &str) {
+        self.runner.stop(name);
+        let _ = std::fs::remove_file(self.config_file(name));
+    }
+
+    fn apply_one(
+        &mut self,
+        graph: &dyn Filter,
+        present: bool,
+        snapshot: &mut Snapshot,
+    ) -> Result<()> {
         let name = graph.name();
         let running = snapshot.filter_controls(&name);
         let now = running.clone().unwrap_or_default();
@@ -188,7 +228,7 @@ impl Engine {
         // Kept current, so a restarted service sounds the same.
         let file = self.config_file(&name);
         std::fs::create_dir_all(file.parent().unwrap())?;
-        write_atomic(&file, &graph.config("Impulse EQ", &controls))?;
+        write_atomic(&file, &graph.config(&controls))?;
 
         if running.is_some() {
             if !same(&controls, &now) {
@@ -209,7 +249,7 @@ impl Engine {
             let ready = if present {
                 snapshot.filter_connected(&name)
             } else {
-                snapshot.filters().contains(&name)
+                snapshot.filter_controls(&name).is_some()
             };
             if ready {
                 self.last_change = Some(Instant::now());
@@ -217,7 +257,7 @@ impl Engine {
             }
             if Instant::now() > deadline {
                 self.runner.stop(&name);
-                bail!("The EQ didn't start");
+                bail!("{} didn't start", graph.description());
             }
         }
     }
@@ -225,6 +265,7 @@ impl Engine {
     /// Stop every filter, leaving sound untouched by Impulse.
     pub fn stop_all(&mut self) -> Result<()> {
         let snapshot = Snapshot::now()?;
+        self.stop_except(&snapshot.film_filters(), None);
         if !snapshot.guarded().is_empty() {
             set_guarded(&[])?;
         }

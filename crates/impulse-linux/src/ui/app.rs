@@ -12,18 +12,22 @@ use relm4::{adw, gtk, Component, ComponentParts, ComponentSender};
 
 use impulse_linux::engine::{Engine, Runner};
 use impulse_linux::pipewire::{self, Monitor, Output};
-use impulse_linux::settings::{data_dir, Headphones, Removed, Settings};
-use impulse_linux::status::Sound;
-use impulse_linux::{profiles, worker};
+use impulse_linux::settings::{
+    config_home, data_dir, data_home, Headphones, Listen, Removed, Settings,
+};
+use impulse_linux::status::{Guard, Sound};
+use impulse_linux::{guard, profiles, spaces, worker};
 
 use super::add::{self, Choice};
+use super::surround;
 use super::view::Widgets;
 
 #[derive(Debug)]
 pub enum Msg {
     Sound(Sound),
     PipeWireGone,
-    Applied(Result<()>),
+    /// The sound now is as these settings had it.
+    Applied(Listen, Result<()>),
     Enable(bool),
     Use(usize),
     Remove(usize),
@@ -37,6 +41,25 @@ pub enum Msg {
     ChooseFile(Output),
     AddAutoEq(HeadphoneEntry, Output),
     AddFile(PathBuf, Output),
+    /// Turn Surround on or off, asking first where needed.
+    Surround(bool),
+    SetUp,
+    SurroundOn,
+    /// The volume is down, so normal audio may get louder.
+    SurroundOff,
+    RemoveNow(usize),
+    ChooseRoom,
+    ChooseHead,
+    Room(Option<String>),
+    Head(String),
+    RoomAmount(f64),
+    RoomVoices(f64),
+    RoomBass(bool),
+    Listen(Listen),
+    /// Pick a recording of one's own. It gets used as the message says.
+    ChooseRecording(fn(Option<String>) -> Msg),
+    AddRecording(PathBuf, fn(Option<String>) -> Msg),
+    Close,
 }
 
 pub enum Done {
@@ -44,6 +67,10 @@ pub enum Done {
     Added(Result<Headphones>),
     Curves(String, Result<CurveData>),
     StartMonitor,
+    SetUp(Result<()>),
+    /// A recording is here, so this can happen.
+    Fetched(Result<()>, Msg),
+    OwnRecording(Result<Msg>),
 }
 
 impl std::fmt::Debug for Done {
@@ -61,6 +88,8 @@ pub struct App {
     sound: Sound,
     /// Which headphones the chart is for, and its data once loaded.
     curves: Option<(String, Option<CurveData>)>,
+    /// The window goes away once the sound is back to the settings.
+    closing: bool,
 }
 
 impl App {
@@ -99,6 +128,18 @@ impl App {
             },
         )
         .ok();
+    }
+
+    fn have(&self, recording: &str) -> bool {
+        spaces::recording_file(&self.data_dir, recording).is_file()
+    }
+
+    /// Get a recording if it isn't here yet, `then` go on.
+    fn fetch(&self, widgets: &Widgets, sender: &ComponentSender<Self>, name: String, then: Msg) {
+        widgets.busy(true);
+        let dir = self.data_dir.clone();
+        sender
+            .oneshot_command(async move { Done::Fetched(spaces::fetch(&dir, &name).await, then) });
     }
 
     fn load_curves(&mut self, sender: &ComponentSender<Self>) {
@@ -143,12 +184,13 @@ impl Component for App {
             settings: Settings::default(),
             data_dir,
             engine: worker::latest(
-                move |settings| engine.apply(&settings),
-                move |result| results.send(Msg::Applied(result)).is_ok(),
+                move |settings: Settings| (settings.listen, engine.apply(&settings)),
+                move |(listen, result)| results.send(Msg::Applied(listen, result)).is_ok(),
             ),
             monitor: None,
             sound: Sound::default(),
             curves: None,
+            closing: false,
         };
         match loaded {
             Ok(settings) => {
@@ -159,6 +201,11 @@ impl Component for App {
             // Carrying on would replace the file, so stop here instead.
             Err(e) => widgets.show_broken_settings(&e),
         }
+        let s = sender.input_sender().clone();
+        root.connect_close_request(move |_| {
+            s.emit(Msg::Close);
+            gtk::glib::Propagation::Stop
+        });
         model.update_view(&mut widgets, sender);
         ComponentParts { model, widgets }
     }
@@ -171,7 +218,14 @@ impl Component for App {
         root: &Self::Root,
     ) {
         match msg {
-            Msg::Sound(sound) => self.sound = sound,
+            Msg::Sound(sound) => {
+                // WirePlumber forgets what to guard when it restarts.
+                let forgotten = sound.guard == Guard::Idle && self.sound.guard != Guard::Idle;
+                self.sound = sound;
+                if self.settings.surround && forgotten {
+                    self.apply();
+                }
+            }
             Msg::PipeWireGone => {
                 self.monitor = None;
                 self.sound = Sound::default();
@@ -180,8 +234,23 @@ impl Component for App {
                     Done::StartMonitor
                 });
             }
-            Msg::Applied(Ok(())) => {}
-            Msg::Applied(Err(e)) => widgets.say(&format!("{e:#}")),
+            Msg::Applied(listen, result) => {
+                if self.closing && listen == Listen::Space {
+                    root.destroy();
+                } else if let Err(e) = result {
+                    widgets.say(&format!("{e:#}"));
+                }
+            }
+            Msg::Close => {
+                if self.settings.listen == Listen::Space {
+                    root.destroy();
+                } else {
+                    // Nobody could switch back with the window gone.
+                    self.settings.listen = Listen::Space;
+                    self.closing = true;
+                    self.apply();
+                }
+            }
             Msg::Enable(on) => {
                 self.settings.enabled = on;
                 self.commit(widgets);
@@ -203,6 +272,16 @@ impl Component for App {
                 }
             }
             Msg::Remove(i) => {
+                let last = |h| self.settings.is_last_on_device(h);
+                if self.settings.surround && self.settings.headphones.get(i).is_some_and(last) {
+                    let what = "Removing the last headphones on this output";
+                    let input = sender.input_sender();
+                    surround::ask_volume_down(root, what, input, move || Msg::RemoveNow(i));
+                } else {
+                    sender.input(Msg::RemoveNow(i));
+                }
+            }
+            Msg::RemoveNow(i) => {
                 let Some(h) = self.settings.headphones.get(i).cloned() else {
                     return;
                 };
@@ -243,26 +322,99 @@ impl Component for App {
                 });
             }
             Msg::ChooseFile(output) => {
-                let filter = gtk::FileFilter::new();
-                filter.set_name(Some("Impulse responses"));
-                filter.add_suffix("wav");
-                filter.add_suffix("irs");
-                let s = sender.input_sender().clone();
-                gtk::FileDialog::builder()
-                    .title("Choose an Impulse Response")
-                    .default_filter(&filter)
-                    .build()
-                    .open(Some(root), gtk::gio::Cancellable::NONE, move |file| {
-                        if let Some(path) = file.ok().and_then(|f| f.path()) {
-                            s.emit(Msg::AddFile(path, output.clone()));
-                        }
-                    });
+                let title = "Choose an Impulse Response";
+                choose_file(root, title, &["wav", "irs"], &sender, move |path| {
+                    Msg::AddFile(path, output.clone())
+                });
             }
             Msg::AddAutoEq(entry, output) => {
                 widgets.busy(true);
                 let dir = self.data_dir.clone();
                 sender.oneshot_command(async move {
                     Done::Added(profiles::from_autoeq(&dir, &entry, &output).await)
+                });
+            }
+            Msg::Surround(true) => {
+                let ready = self.sound.guard != Guard::Missing
+                    && guard::installed(&data_home(), &config_home());
+                if ready {
+                    let head = self.settings.space.head.clone();
+                    self.fetch(widgets, &sender, head, Msg::SurroundOn);
+                } else {
+                    surround::ask_set_up(root, sender.input_sender());
+                }
+            }
+            Msg::SurroundOn => {
+                self.settings.surround = true;
+                self.commit(widgets);
+            }
+            Msg::SetUp => {
+                widgets.busy(true);
+                sender.spawn_oneshot_command(|| {
+                    Done::SetUp(guard::set_up(&data_home(), &config_home()))
+                });
+            }
+            Msg::Surround(false) => {
+                let what = "Turning Surround off";
+                surround::ask_volume_down(root, what, sender.input_sender(), || Msg::SurroundOff);
+            }
+            Msg::SurroundOff => {
+                self.settings.surround = false;
+                self.settings.listen = Listen::Space;
+                self.commit(widgets);
+            }
+            Msg::ChooseRoom => {
+                let own = spaces::own(&self.data_dir);
+                surround::choose_room(root, own, &self.settings.space, sender.input_sender());
+            }
+            Msg::ChooseHead => {
+                let own = spaces::own(&self.data_dir);
+                surround::choose_head(root, own, &self.settings.space, sender.input_sender());
+            }
+            Msg::Room(room) => {
+                if room.as_ref().is_some_and(|r| !self.have(r)) {
+                    let id = room.clone().unwrap_or_default();
+                    self.fetch(widgets, &sender, id, Msg::Room(room));
+                } else {
+                    self.settings.space.room = room;
+                    self.settings.listen = Listen::Space;
+                    self.commit(widgets);
+                }
+            }
+            Msg::Head(head) => {
+                if self.have(&head) {
+                    self.settings.space.head = head;
+                    self.commit(widgets);
+                } else {
+                    self.fetch(widgets, &sender, head.clone(), Msg::Head(head));
+                }
+            }
+            Msg::RoomAmount(v) => {
+                self.settings.space.amount = v as f32;
+                self.commit(widgets);
+            }
+            Msg::RoomVoices(v) => {
+                self.settings.space.voices = v as f32;
+                self.commit(widgets);
+            }
+            Msg::RoomBass(on) => {
+                self.settings.space.room_bass = on;
+                self.commit(widgets);
+            }
+            Msg::Listen(listen) => {
+                self.settings.listen = listen;
+                self.apply();
+            }
+            Msg::ChooseRecording(then) => {
+                let title = "Choose a HeSuVi Recording";
+                choose_file(root, title, &["wav"], &sender, move |path| {
+                    Msg::AddRecording(path, then)
+                });
+            }
+            Msg::AddRecording(path, then) => {
+                let dir = self.data_dir.clone();
+                sender.spawn_oneshot_command(move || {
+                    Done::OwnRecording(spaces::add_own(&dir, &path).map(|name| then(Some(name))))
                 });
             }
             Msg::AddFile(path, output) => {
@@ -319,6 +471,26 @@ impl Component for App {
                     self.curves = Some((key, Some(result.unwrap_or_default())));
                 }
             }
+            Done::SetUp(result) => {
+                widgets.busy(false);
+                match result {
+                    Ok(()) => {
+                        // The window may not have seen the script yet.
+                        self.sound.guard = Guard::Idle;
+                        sender.input(Msg::Surround(true));
+                    }
+                    Err(e) => widgets.say(&format!("Couldn't set up Surround: {e:#}")),
+                }
+            }
+            Done::Fetched(result, then) => {
+                widgets.busy(false);
+                match result {
+                    Ok(()) => sender.input(then),
+                    Err(e) => widgets.say(&format!("{e:#}")),
+                }
+            }
+            Done::OwnRecording(Ok(then)) => sender.input(then),
+            Done::OwnRecording(Err(e)) => widgets.say(&format!("{e:#}")),
             Done::StartMonitor => {
                 self.watch(&sender);
                 self.apply();
@@ -336,4 +508,29 @@ impl Component for App {
     fn shutdown(&mut self, _: &mut Self::Widgets, _: relm4::Sender<()>) {
         self.monitor = None;
     }
+}
+
+/// Let the user pick a file, and send what `then` makes of it.
+fn choose_file(
+    root: &adw::ApplicationWindow,
+    title: &str,
+    kinds: &[&str],
+    sender: &ComponentSender<App>,
+    then: impl Fn(PathBuf) -> Msg + 'static,
+) {
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("Impulse responses"));
+    for kind in kinds {
+        filter.add_suffix(kind);
+    }
+    let s = sender.input_sender().clone();
+    gtk::FileDialog::builder()
+        .title(title)
+        .default_filter(&filter)
+        .build()
+        .open(Some(root), gtk::gio::Cancellable::NONE, move |file| {
+            if let Some(path) = file.ok().and_then(|f| f.path()) {
+                s.emit(then(path));
+            }
+        });
 }

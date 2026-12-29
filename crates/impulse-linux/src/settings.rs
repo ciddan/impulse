@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use anyhow::{Context, Result};
+use impulse_core::ash;
 use impulse_core::gain::{self, LowShelf};
 use impulse_core::profiles;
 use impulse_core::state::AssignedProfile;
@@ -66,6 +67,44 @@ impl Headphones {
     }
 }
 
+/// Where films are heard: around which head, in which room.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Space {
+    pub head: String,
+    pub room: Option<String>,
+    /// How much of the room, from 0 to 1.
+    pub amount: f32,
+    /// How much of that voices get, or more exactly the centre channel.
+    pub voices: f32,
+    /// Off by default: a room's bass makes films boom and differ in loudness.
+    pub room_bass: bool,
+}
+
+/// The head everyone starts with, a common measuring dummy.
+pub const DEFAULT_HEAD: &str = ash::HEADS[0].id;
+
+impl Default for Space {
+    fn default() -> Self {
+        Self {
+            head: DEFAULT_HEAD.into(),
+            room: None,
+            amount: 1.0,
+            voices: 0.3,
+            room_bass: false,
+        }
+    }
+}
+
+/// What films sound like for now, to compare.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Listen {
+    #[default]
+    Space,
+    NoRoom,
+    PlainStereo,
+}
+
 /// What it takes to undo removing headphones.
 #[derive(Debug, Clone)]
 pub struct Removed {
@@ -81,6 +120,11 @@ pub struct Settings {
     /// Turning this off makes normal audio louder: see [`SURROUND_MATCH_DB`].
     #[serde(default)]
     pub surround: bool,
+    #[serde(default)]
+    pub space: Space,
+    /// Never saved, so comparing can't be left on by accident.
+    #[serde(skip)]
+    pub listen: Listen,
     pub headroom_db: f32,
     pub compensate_shelf: bool,
     pub headphones: Vec<Headphones>,
@@ -93,6 +137,8 @@ impl Default for Settings {
         Self {
             enabled: true,
             surround: false,
+            space: Space::default(),
+            listen: Listen::default(),
             headroom_db: gain::DEFAULT_HEADROOM_DB,
             compensate_shelf: true,
             headphones: Vec::new(),
@@ -187,6 +233,12 @@ impl Settings {
         }
     }
 
+    /// Whether removing headphones leaves their output without any EQ, and so at
+    /// full level.
+    pub fn is_last_on_device(&self, h: &Headphones) -> bool {
+        self.on_device(&h.device).count() == 1
+    }
+
     /// Gain applied before the EQ. Never above 0 dB.
     pub fn pre_gain_db(&self, h: &Headphones) -> f32 {
         let headroom = gain::pre_gain_db(
@@ -210,15 +262,28 @@ pub fn write_atomic(file: &Path, content: &str) -> Result<()> {
     fs::rename(&tmp, file).with_context(|| format!("replace {}", file.display()))
 }
 
-/// Where Impulse keeps settings and profiles.
-pub fn data_dir() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
+fn home(variable: &str, otherwise: &str) -> PathBuf {
+    std::env::var_os(variable)
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(otherwise)
         })
-        .join("impulse")
+}
+
+/// Where programs keep the user's data.
+pub fn data_home() -> PathBuf {
+    home("XDG_DATA_HOME", ".local/share")
+}
+
+/// Where programs keep the user's configuration.
+pub fn config_home() -> PathBuf {
+    home("XDG_CONFIG_HOME", ".config")
+}
+
+/// Where Impulse keeps settings and profiles.
+pub fn data_dir() -> PathBuf {
+    data_home().join("impulse")
 }
 
 pub fn profile_dir(data_dir: &Path, h: &Headphones) -> PathBuf {

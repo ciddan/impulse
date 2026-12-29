@@ -3,15 +3,17 @@
 
 use std::f64::consts::TAU;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use impulse_core::state::AssignedProfile;
+use impulse_core::surround::{write_ears, CHANNELS};
 use impulse_linux::guard;
 use impulse_linux::pipewire::Snapshot;
-use impulse_linux::settings::{profile_dir, Headphones, Profile, Settings};
+use impulse_linux::settings::{profile_dir, Headphones, Profile, Settings, DEFAULT_HEAD};
+use impulse_linux::spaces::recording_file;
 
 /// The rate PipeWire runs at. Set IMPULSE_TEST_RATE to try another.
 pub fn rate() -> u32 {
@@ -156,6 +158,19 @@ pub fn write_ir(file: &Path, rate: u32, corner: f64) {
     wav.finalize().unwrap();
 }
 
+/// A recording of a head or a room, as if it had been downloaded.
+pub fn add_recording(data: &Path, name: &str, ears: &Vec<Vec<f64>>) {
+    let file = recording_file(data, name);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    write_ears(&file, 48000, ears).unwrap();
+}
+
+/// The head everyone starts with: the same click at every ear.
+pub fn add_default_head(data: &Path) {
+    let click = (0..500).map(|n| if n == 60 { 1.0 } else { 0.0 }).collect();
+    add_recording(data, DEFAULT_HEAD, &vec![click; CHANNELS]);
+}
+
 pub fn add(settings: &mut Settings, data: &Path, device: &str, name: &str, corner: f64) {
     let mut profile = AssignedProfile::new("test", "over-ear", name);
     profile.bass_fc = 100.0;
@@ -171,4 +186,141 @@ pub fn add(settings: &mut Settings, data: &Path, device: &str, name: &str, corne
         write_ir(&dir.join(format!("minphase_{rate}.wav")), rate, corner);
     }
     settings.add(h);
+}
+
+/// What `write_ir` does to a tone.
+pub fn ir_db(corner: f64, f: f64) -> f64 {
+    let a = (-TAU * corner / 48000.0).exp();
+    let w = TAU * f / 48000.0;
+    let mag = 0.5 * (1.0 - a) / (1.0 - a * w.cos()).hypot(a * w.sin());
+    20.0 * mag.log10()
+}
+
+/// Loudest sound far above the tones: what a click leaves behind.
+pub fn treble_peak(x: &[f64]) -> f64 {
+    let mut y = x.to_vec();
+    for _ in 0..10 {
+        y = y.windows(2).map(|w| (w[1] - w[0]) / 2.0).collect();
+    }
+    y.iter().fold(0.0, |m, v| m.max(v.abs()))
+}
+
+/// How loud a tone is, over exactly a second.
+pub fn tone(x: &[f64], f: u32) -> f64 {
+    let (mut re, mut im) = (0.0, 0.0);
+    for (n, v) in x.iter().enumerate() {
+        let w = TAU * f as f64 * n as f64 / x.len() as f64;
+        re += v * w.cos();
+        im += v * w.sin();
+    }
+    2.0 * re.hypot(im) / x.len() as f64
+}
+
+/// Records what reaches an output while a test changes things.
+pub struct Tape {
+    file: PathBuf,
+    started: Instant,
+    pid: u32,
+    marks: Vec<f64>,
+}
+
+impl Tape {
+    pub fn start(running: &mut Running, dir: &Path, output: &str) -> Self {
+        let file = dir.join("out.wav");
+        let rate = rate().to_string();
+        let args = [
+            "--record",
+            "--target",
+            "0",
+            "--rate",
+            &rate,
+            "--channels",
+            "2",
+            "--format",
+            "f32",
+            "-P",
+            "{ node.name = tape }",
+            file.to_str().unwrap(),
+        ];
+        running.start("pw-cat", &args, &dir.join("record.log"));
+        let pid = running.0.last().unwrap().id();
+        sleep(Duration::from_millis(500));
+        for ch in ["FL", "FR"] {
+            let ok = Command::new("pw-link")
+                .args([format!("{output}:monitor_{ch}"), format!("tape:input_{ch}")])
+                .status()
+                .unwrap();
+            assert!(ok.success(), "couldn't listen to the fake output");
+        }
+        Self {
+            file,
+            started: Instant::now(),
+            pid,
+            marks: Vec::new(),
+        }
+    }
+
+    pub fn now(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
+
+    /// Give the last change 1.7 s. Its last second is measured afterwards.
+    pub fn mark(&mut self) {
+        sleep(Duration::from_millis(1700));
+        self.marks.push(self.now());
+    }
+
+    pub fn stop(self, running: &mut Running) -> Recorded {
+        let total = self.now();
+        let pid = self.pid.to_string();
+        Command::new("kill").args(["-INT", &pid]).status().unwrap();
+        let mut children = running.0.iter_mut();
+        let child = children.find(|c| c.id() == self.pid).unwrap();
+        child.wait().unwrap();
+        let mut wav = hound::WavReader::open(&self.file).unwrap();
+        let samples: Vec<f64> = wav.samples::<f32>().map(|s| s.unwrap() as f64).collect();
+        Recorded {
+            frames: samples.as_chunks::<2>().0.to_vec(),
+            total,
+            marks: self.marks,
+        }
+    }
+}
+
+pub struct Recorded {
+    frames: Vec<[f64; 2]>,
+    total: f64,
+    marks: Vec<f64>,
+}
+
+impl Recorded {
+    /// The recording's end lines up with the clock.
+    fn at(&self, t: f64) -> usize {
+        (self.frames.len() as f64 - (self.total - t) * rate() as f64) as usize
+    }
+
+    /// The last second before a mark.
+    pub fn second(&self, mark: usize) -> &[[f64; 2]] {
+        let end = self.at(self.marks[mark]) - rate() as usize / 10;
+        &self.frames[end - rate() as usize..end]
+    }
+
+    pub fn mark(&self, n: usize) -> f64 {
+        self.marks[n]
+    }
+
+    fn left(&self, from: f64, to: f64) -> Vec<f64> {
+        let part = &self.frames[self.at(from)..self.at(to)];
+        part.iter().map(|s| s[0]).collect()
+    }
+
+    pub fn peak(&self, from: f64, to: f64) -> f64 {
+        let left = self.left(from, to);
+        left.iter().fold(0.0, |m, v| m.max(v.abs()))
+    }
+
+    /// What a click leaves behind.
+    pub fn treble_peak(&self, from: f64, to: f64) -> f64 {
+        treble_peak(&self.left(from, to))
+    }
 }

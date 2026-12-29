@@ -1,7 +1,9 @@
 mod add;
 mod app;
 mod chart;
+mod picker;
 mod slider;
+mod surround;
 mod view;
 
 use relm4::RelmApp;

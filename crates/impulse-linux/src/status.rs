@@ -11,6 +11,17 @@ pub struct Sound {
     pub default: Option<String>,
     /// What plays through Impulse.
     pub playing: Vec<Stream>,
+    pub guard: Guard,
+}
+
+/// How far the crash guard is, without which there is no Surround.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Guard {
+    #[default]
+    Missing,
+    /// It is there but has nothing to guard, as after WirePlumber restarts.
+    Idle,
+    Guarding,
 }
 
 /// A line in the list of headphones.
@@ -25,7 +36,7 @@ pub struct Row {
 impl Sound {
     pub fn from(s: &Snapshot) -> Self {
         let mut playing: Vec<Stream> = Vec::new();
-        for filter in s.filters() {
+        for filter in s.filters().into_iter().chain(s.film_filters()) {
             for stream in s.playing_through(&filter) {
                 if !playing.contains(&stream) {
                     playing.push(stream);
@@ -36,6 +47,11 @@ impl Sound {
             outputs: s.outputs(),
             default: s.default_output().map(Into::into),
             playing,
+            guard: match (s.guard_loaded(), s.guarded().is_empty()) {
+                (false, _) => Guard::Missing,
+                (true, true) => Guard::Idle,
+                (true, false) => Guard::Guarding,
+            },
         }
     }
 
@@ -61,7 +77,10 @@ impl Sound {
         let playing: Vec<_> = self
             .playing
             .iter()
-            .map(|s| format!("{}, {}", s.app, layout(s.channels)))
+            .map(|s| {
+                let around = if s.surround { " surround" } else { "" };
+                format!("{}, {}{around}", s.app, layout(s.channels))
+            })
             .collect();
         let playing = if playing.is_empty() {
             "Nothing playing".into()
@@ -118,6 +137,7 @@ mod tests {
             }],
             default: Some("dac".into()),
             playing: Vec::new(),
+            guard: Guard::Missing,
         }
     }
 
@@ -134,11 +154,17 @@ mod tests {
         );
         settings.add(headphones("dac", "HD 600"));
         assert_eq!(line(&sound, &settings), "HD 600 / Nothing playing");
-        for (app, channels) in [("Zen", 2), ("mpv", 6)] {
-            let app = app.into();
-            sound.playing.push(Stream { app, channels });
+        for (app, channels, surround) in [("Zen", 2, false), ("mpv", 6, true)] {
+            sound.playing.push(Stream {
+                app: app.into(),
+                channels,
+                surround,
+            });
         }
-        assert_eq!(line(&sound, &settings), "HD 600 / Zen, stereo · mpv, 5.1");
+        assert_eq!(
+            line(&sound, &settings),
+            "HD 600 / Zen, stereo · mpv, 5.1 surround"
+        );
         assert_eq!(line(&Sound::default(), &settings), "No EQ / No output");
     }
 

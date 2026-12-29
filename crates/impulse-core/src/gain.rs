@@ -92,6 +92,11 @@ pub fn loudness_change_db(points: &[(f32, f32)]) -> f32 {
     (10.0 * (after / before).log10()) as f32
 }
 
+/// A gain in dB as a factor.
+pub fn linear(db: f32) -> f32 {
+    10f32.powf(db / 20.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

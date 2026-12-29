@@ -17,53 +17,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use impulse_core::curves;
-use impulse_core::gain::{loudness_change_db, LowShelf};
+use impulse_core::gain::{linear, loudness_change_db, LowShelf};
 use impulse_core::profiles::IR_FILES;
 use serde_json::json;
 
 use crate::engine::close;
-use crate::filter_chain::{Chain, Controls};
+use crate::filter_chain::{Chain, Controls, Filter, Name, OUT_SUFFIX};
+use crate::gate::{self, gated, Gates};
 use crate::settings::{profile_dir, Settings};
-
-/// How long to leave a crossfade before starting another: the fade itself, plus
-/// the block of audio PipeWire may already be working on.
-pub const FADE_MS: u64 = 150;
-const FADE_SECS: f64 = 0.06;
-const FADE_RATES: [u32; 6] = [44100, 48000, 88200, 96000, 176400, 192000];
-
-/// Impulse responses that turn a step into a smooth fade. PipeWire's own lowpass
-/// can't do this accurately: that slow, rounding alone shifts the level by up to
-/// a decibel, differently at every sample rate.
-fn fade_files(dir: &Path) -> Result<Vec<PathBuf>> {
-    std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-    FADE_RATES
-        .iter()
-        .map(|&rate| {
-            let file = dir.join(format!("fade_{rate}.wav"));
-            if !file.is_file() {
-                let len = (rate as f64 * FADE_SECS) as usize;
-                let window = |n: usize| {
-                    1.0 - (std::f64::consts::TAU * (n + 1) as f64 / (len + 1) as f64).cos()
-                };
-                let sum: f64 = (0..len).map(window).sum();
-                let spec = hound::WavSpec {
-                    channels: 1,
-                    sample_rate: rate,
-                    bits_per_sample: 32,
-                    sample_format: hound::SampleFormat::Float,
-                };
-                let tmp = file.with_extension("tmp");
-                let mut wav = hound::WavWriter::create(&tmp, spec)?;
-                for n in 0..len {
-                    wav.write_sample((window(n) / sum) as f32)?;
-                }
-                wav.finalize()?;
-                std::fs::rename(&tmp, &file)?;
-            }
-            Ok(file)
-        })
-        .collect()
-}
 
 struct Pair {
     key: String,
@@ -82,10 +43,6 @@ pub struct Graph {
     active: Option<usize>,
     shelves: Vec<LowShelf>,
     pre_gains: Vec<f32>,
-}
-
-fn linear(db: f32) -> f32 {
-    10f32.powf(db / 20.0)
 }
 
 impl Graph {
@@ -131,7 +88,7 @@ impl Graph {
 
         Ok(Some(Self {
             device: device.into(),
-            fades: fade_files(&data_dir.join("engine"))?,
+            fades: gate::fade_files(&data_dir.join("engine"))?,
             off_gain: linear(off_db.min(0.0)),
             active: active.filter(|_| settings.enabled),
             shelves: on_device.iter().map(|h| h.shelf()).collect(),
@@ -142,32 +99,28 @@ impl Graph {
             pairs,
         }))
     }
+}
 
-    /// Name of the filter in PipeWire. It changes whenever the filter has to be
-    /// rebuilt, and stays the same when live values are enough.
-    pub fn name(&self) -> String {
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        let mut eat = |s: &str| {
-            for b in s.bytes().chain([0]) {
-                hash = (hash ^ b as u64).wrapping_mul(0x0100_0000_01b3);
-            }
-        };
-        eat("1"); // graph version
-        eat(&self.device);
-        for p in &self.pairs {
-            eat(&p.key);
-            for ir in &p.irs {
-                eat(&ir.to_string_lossy());
-                let meta = ir.metadata().ok();
-                eat(&format!("{:?}", meta.map(|m| (m.len(), m.modified().ok()))));
-            }
-        }
-        format!("{NAME_PREFIX}{hash:016x}")
+impl Filter for Graph {
+    fn description(&self) -> &'static str {
+        "Impulse EQ"
     }
 
-    /// Values for the wanted sound. `now` is what the running filter has, and
-    /// decides which copy of each shelf is silent and safe to change.
-    pub fn controls(&self, now: &Controls) -> Controls {
+    fn name(&self) -> String {
+        let mut name = Name::new(NAME_PREFIX);
+        name.add("1"); // graph version
+        name.add(&self.device);
+        for p in &self.pairs {
+            name.add(&p.key);
+            for ir in &p.irs {
+                name.add_file(ir);
+            }
+        }
+        name.finish()
+    }
+
+    /// `now` decides which copy of each shelf is silent and safe to change.
+    fn controls(&self, now: &Controls) -> Controls {
         let mut out = Controls::new();
         for i in 0..self.pairs.len() {
             let gate = |s: &str| now.get(&gate_control(i, s)).copied().unwrap_or(0.0);
@@ -201,30 +154,25 @@ impl Graph {
         } else {
             0.0
         };
-        out.insert(OFF_GATE.into(), off);
+        out.insert(gate::control("off"), off);
         out
     }
 
-    /// Configuration for a `pipewire -c` process that runs the filter.
-    pub fn config(&self, description: &str, controls: &Controls) -> String {
+    fn config(&self, controls: &Controls) -> String {
+        let description = self.description();
         let mut chain = Chain::new(controls);
-        // A constant 1, which the gates turn into smooth gains.
-        chain.node_with(
-            "sine",
-            "one",
-            json!({ "control": { "Freq": 0.0, "Ampl": 0.0, "Offset": 1.0 } }),
-        );
-        self.add_gate(&mut chain, "off");
+        let mut gates = Gates::new(&mut chain, &self.fades);
+        gates.add(&mut chain, "off");
         for i in 0..self.pairs.len() {
             for copy in COPIES {
-                self.add_gate(&mut chain, &format!("{i}{copy}"));
+                gates.add(&mut chain, &format!("{i}{copy}"));
             }
         }
         for (channel, side) in SIDES.into_iter().enumerate() {
             let input = format!("in_{side}");
             chain.node("copy", &input);
             let off = format!("off_{side}");
-            add_gated(&mut chain, &off, &input, "off");
+            gated(&mut chain, &off, &input, "off");
             let mut parts = vec![off];
             for (i, pair) in self.pairs.iter().enumerate() {
                 let eq = format!("ir_{i}_{side}");
@@ -240,44 +188,46 @@ impl Graph {
                     let part = format!("pair_{i}{copy}_{side}");
                     chain.node("bq_lowshelf", &shelf);
                     chain.link(&format!("{eq}:Out"), &format!("{shelf}:In"));
-                    add_gated(&mut chain, &part, &shelf, &format!("{i}{copy}"));
+                    gated(&mut chain, &part, &shelf, &format!("{i}{copy}"));
                     parts.push(part);
                 }
             }
-            chain.sum(parts, side);
+            chain.sum(parts, &format!("out_{side}"));
         }
-        chain.config(&self.name(), description, &self.device)
+        let name = self.name();
+        let output = &self.device;
+        chain.config(
+            description,
+            &[("in_l", "FL"), ("in_r", "FR")],
+            json!({
+                "node.name": name,
+                "node.description": description,
+                "media.class": "Audio/Sink",
+                "priority.session": 0,
+                "filter.smart": true,
+                "filter.smart.name": name,
+                "filter.smart.target": { "node.name": output },
+            }),
+            json!({
+                "node.name": format!("{name}{OUT_SUFFIX}"),
+                "node.passive": true,
+                "node.dont-fallback": true,
+                // Wait for the output to come back when it is unplugged.
+                "node.linger": true,
+                "node.dont-move": true,
+                "target.object": output,
+            }),
+        )
     }
-
-    /// A gain that moves smoothly to whatever its control is set to.
-    fn add_gate(&self, chain: &mut Chain, id: &str) {
-        let (gate, fade) = (format!("gate_{id}"), format!("fade_{id}"));
-        chain.node("mixer", &gate);
-        chain.node_with(
-            "convolver",
-            &fade,
-            json!({ "config": { "filename": self.fades, "channel": 0 } }),
-        );
-        chain.link("one:Out", &format!("{gate}:In 1"));
-        chain.link(&format!("{gate}:Out"), &format!("{fade}:In"));
-    }
-}
-
-/// `from`, as loud as a gate says.
-fn add_gated(chain: &mut Chain, name: &str, from: &str, gate: &str) {
-    chain.node("mult", name);
-    chain.link(&format!("{from}:Out"), &format!("{name}:In 1"));
-    chain.link(&format!("fade_{gate}:Out"), &format!("{name}:In 2"));
 }
 
 pub const NAME_PREFIX: &str = "impulse_eq_";
 const SIDES: [&str; 2] = ["l", "r"];
 /// Each pair has two shelves, so one can change while the other is heard.
 const COPIES: [&str; 2] = ["a", "b"];
-const OFF_GATE: &str = "gate_off:Gain 1";
 
 fn gate_control(pair: usize, copy: &str) -> String {
-    format!("gate_{pair}{copy}:Gain 1")
+    gate::control(&format!("{pair}{copy}"))
 }
 
 /// Both ears share a gate but need their own shelf: a control name belongs to

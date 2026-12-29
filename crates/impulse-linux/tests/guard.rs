@@ -24,6 +24,7 @@ fn a_crash_is_silent_while_surround_is_on() {
     let mut running = private_pipewire(&dir);
     let dir = dir.canonicalize().unwrap();
     let data = dir.join("data");
+    add_default_head(&data);
     let mut settings = Settings {
         surround: true,
         ..Settings::default()

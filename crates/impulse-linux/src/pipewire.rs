@@ -8,7 +8,12 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 
 use crate::filter_chain::{Controls, OUT_SUFFIX};
-use crate::graph::NAME_PREFIX;
+use crate::{films, graph};
+
+/// Everything Impulse adds to PipeWire is called something starting with this.
+const OWN_PREFIX: &str = "impulse_";
+/// Roles of clicks and notifications, as PipeWire and PulseAudio programs say it.
+const SYSTEM_SOUNDS: [&str; 2] = ["Notification", "event"];
 
 /// Where guard.lua looks for the guarded outputs.
 const GUARD: &str = "impulse.guard";
@@ -27,6 +32,8 @@ pub struct Output {
 pub struct Stream {
     pub app: String,
     pub channels: u32,
+    /// Whether it goes through Surround.
+    pub surround: bool,
 }
 
 /// Everything PipeWire has, kept up to date from `pw-dump`.
@@ -51,15 +58,26 @@ impl Snapshot {
 
     /// Apply one batch of changes. Removed objects arrive without details.
     pub fn update(&mut self, changes: Vec<Value>) {
-        for o in changes {
+        for mut o in changes {
             let Some(id) = o["id"].as_u64().map(|id| id as u32) else {
                 continue;
             };
             if o["info"].is_null() && o["metadata"].is_null() {
                 self.objects.remove(&id);
-            } else {
-                self.objects.insert(id, o);
+                continue;
             }
+            // Only the entries of metadata that changed arrive, unlike for
+            // everything else.
+            if let (Some(new), Some(before)) = (o["metadata"].as_array(), self.objects.get(&id)) {
+                let same =
+                    |a: &Value, b: &Value| a["subject"] == b["subject"] && a["key"] == b["key"];
+                let mut all: Vec<Value> =
+                    before["metadata"].as_array().cloned().unwrap_or_default();
+                all.retain(|old| !new.iter().any(|n| same(n, old)));
+                all.extend(new.iter().cloned());
+                o["metadata"] = json!(all);
+            }
+            self.objects.insert(id, o);
         }
     }
 
@@ -130,7 +148,8 @@ impl Snapshot {
             .collect()
     }
 
-    /// What goes through a filter right now.
+    /// The programs that play through a filter right now. Short system sounds
+    /// don't count, nor do Impulse's own nodes.
     pub fn playing_through(&self, filter: &str) -> Vec<Stream> {
         let Some((sink, _)) = self.node(filter) else {
             return Vec::new();
@@ -144,11 +163,18 @@ impl Snapshot {
                 continue;
             }
             let p = &info["props"];
+            let own = p["node.name"]
+                .as_str()
+                .is_some_and(|n| n.starts_with(OWN_PREFIX));
+            if own || SYSTEM_SOUNDS.iter().any(|role| p["media.role"] == *role) {
+                continue;
+            }
             let app = ["application.name", "node.name"]
                 .iter()
                 .find_map(|k| p[*k].as_str());
             let format = &info["params"]["Format"][0]["channels"];
             found.push(Stream {
+                surround: filter.starts_with(films::NAME_PREFIX),
                 app: app.unwrap_or("An app").into(),
                 channels: format
                     .as_u64()
@@ -167,11 +193,20 @@ impl Snapshot {
         })
     }
 
-    /// Impulse's filters, by name.
+    /// The headphone EQs, by name.
     pub fn filters(&self) -> Vec<String> {
+        self.starting_with(graph::NAME_PREFIX)
+    }
+
+    /// Surround, by name. More than one only while it is being replaced.
+    pub fn film_filters(&self) -> Vec<String> {
+        self.starting_with(films::NAME_PREFIX)
+    }
+
+    fn starting_with(&self, prefix: &str) -> Vec<String> {
         self.nodes()
             .filter_map(|(_, info)| info["props"]["node.name"].as_str())
-            .filter(|n| n.starts_with(NAME_PREFIX) && !n.ends_with(OUT_SUFFIX))
+            .filter(|n| n.starts_with(prefix) && !n.ends_with(OUT_SUFFIX))
             .map(Into::into)
             .collect()
     }
@@ -227,6 +262,11 @@ pub fn set_default_output(output: &Output) -> Result<()> {
 pub fn set_guarded(outputs: &[&str]) -> Result<()> {
     let list = json!(outputs).to_string();
     run("pw-metadata", &["0", GUARD, &list, "Spa:String:JSON"])
+}
+
+/// Sound stops for a moment.
+pub fn restart_wireplumber() -> Result<()> {
+    run("systemctl", &["--user", "restart", "wireplumber.service"])
 }
 
 fn run(program: &str, args: &[&str]) -> Result<()> {
@@ -353,12 +393,64 @@ mod tests {
         let zen = Stream {
             app: "Zen".into(),
             channels: 2,
+            surround: false,
         };
         assert_eq!(s.playing_through("impulse_eq_1"), [zen]);
         assert!(s.playing_through("unknown").is_empty());
         let controls = s.filter_controls("impulse_eq_1").unwrap();
         assert_eq!(controls["gate_off:Gain 1"], 0.5);
         assert_eq!(controls["x:Freq"], 100.0);
+    }
+
+    #[test]
+    fn metadata_arrives_in_pieces() {
+        let piece = |entries: Value| {
+            json!({ "id": 40, "type": "PipeWire:Interface:Metadata",
+                    "props": { "metadata.name": "default" }, "metadata": entries })
+        };
+        let entry = |key: &str, value: Value| json!({ "subject": 0, "key": key, "value": value });
+        let mut s = Snapshot::default();
+        s.update(vec![piece(json!([entry(
+            "default.audio.sink",
+            json!({ "name": "dac" })
+        )]))]);
+        s.update(vec![piece(json!([entry(GUARD, json!(["dac"]))]))]);
+        assert_eq!(s.default_output(), Some("dac"));
+        assert_eq!(s.guarded(), ["dac"]);
+        s.update(vec![piece(json!([entry(
+            "default.audio.sink",
+            json!({ "name": "tv" })
+        )]))]);
+        s.update(vec![piece(json!([entry(GUARD, Value::Null)]))]);
+        assert_eq!(s.default_output(), Some("tv"));
+        assert!(s.guarded().is_empty());
+        // WirePlumber restarting starts afresh.
+        s.update(vec![json!({ "id": 40, "info": null })]);
+        s.update(vec![piece(json!([]))]);
+        assert_eq!(s.default_output(), None);
+    }
+
+    #[test]
+    fn system_sounds_and_own_nodes_are_not_listed_as_playing() {
+        let mut s = snapshot();
+        let stream = |id, name: &str, role: &str| {
+            node(
+                id,
+                json!({ "media.class": "Stream/Output/Audio", "node.name": name,
+                        "media.role": role }),
+            )
+        };
+        s.update(vec![
+            stream(10, "shutter", "Notification"),
+            stream(11, "impulse_surround_out", "Movie"),
+            stream(12, "film", "Movie"),
+            link(20, 10, 2),
+            link(21, 11, 2),
+            link(22, 12, 2),
+        ]);
+        let playing = s.playing_through("impulse_eq_1");
+        let names: Vec<_> = playing.iter().map(|p| p.app.as_str()).collect();
+        assert_eq!(names, ["Zen", "film"]);
     }
 
     #[test]

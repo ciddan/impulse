@@ -74,6 +74,10 @@ pub fn hertz(v: f64) -> String {
     format!("{v:.0} Hz")
 }
 
+pub fn percent(v: f64) -> String {
+    format!("{:.0} %", v * 100.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
