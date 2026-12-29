@@ -8,6 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::profiles::{CURVES_FILE, IR_FILES};
+
 const REPO: &str = "jaakkopasanen/AutoEq";
 const BRANCH: &str = "master";
 const INDEX_TTL_SECS: u64 = 7 * 24 * 3600;
@@ -106,8 +108,18 @@ async fn fetch_index() -> Result<Vec<HeadphoneEntry>> {
     if !resp.status().is_success() {
         bail!("INDEX.md fetch returned {}", resp.status());
     }
-    let body = resp.text().await.context("read INDEX.md")?;
+    let entries = parse_index(&resp.text().await.context("read INDEX.md")?);
+    if entries.len() < 100 {
+        bail!(
+            "INDEX.md parse produced only {} entries — format change?",
+            entries.len()
+        );
+    }
+    Ok(entries)
+}
 
+/// Every profile listed in INDEX.md, by name and then best source first.
+fn parse_index(body: &str) -> Vec<HeadphoneEntry> {
     let mut entries = Vec::new();
     for line in body.lines() {
         // "- [1Custom SA02](./crinacle/711%20in-ear/1Custom%20SA02) by crinacle on 711"
@@ -136,14 +148,8 @@ async fn fetch_index() -> Result<Vec<HeadphoneEntry>> {
             has_ir: true,
         });
     }
-    if entries.len() < 100 {
-        bail!(
-            "INDEX.md parse produced only {} entries — format change?",
-            entries.len()
-        );
-    }
     entries.sort_by(|a, b| a.name.cmp(&b.name).then(a.rank.cmp(&b.rank)));
-    Ok(entries)
+    entries
 }
 
 /// Fallback: GitHub tree API. WARNING: response is size-capped and the full
@@ -168,11 +174,19 @@ async fn fetch_index_tree() -> Result<Vec<HeadphoneEntry>> {
         // Still usable, but note it — should not happen for the results subtree.
         eprintln!("warning: AutoEq tree listing truncated");
     }
+    let entries = parse_tree(&tree.tree);
+    if entries.is_empty() {
+        bail!("AutoEq index came back empty — API change?");
+    }
+    Ok(entries)
+}
 
+/// Every profile in a tree listing, by name and then best source first.
+fn parse_tree(tree: &[TreeItem]) -> Vec<HeadphoneEntry> {
     // Paths look like: "<source>/<form>/<name>/<name> GraphicEQ.txt"
     let mut entries: Vec<HeadphoneEntry> = Vec::new();
     let mut ir_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for item in &tree.tree {
+    for item in tree {
         if item.kind != "blob" {
             continue;
         }
@@ -182,7 +196,7 @@ async fn fetch_index_tree() -> Result<Vec<HeadphoneEntry>> {
             }
         }
     }
-    for item in &tree.tree {
+    for item in tree {
         if item.kind != "blob" || !item.path.ends_with(" GraphicEQ.txt") {
             continue;
         }
@@ -200,11 +214,8 @@ async fn fetch_index_tree() -> Result<Vec<HeadphoneEntry>> {
             has_ir: ir_dirs.contains(&dir),
         });
     }
-    if entries.is_empty() {
-        bail!("AutoEq index came back empty — API change?");
-    }
     entries.sort_by(|a, b| a.name.cmp(&b.name).then(a.rank.cmp(&b.rank)));
-    Ok(entries)
+    entries
 }
 
 /// Load the index from cache, refreshing from GitHub when stale or forced.
@@ -282,6 +293,7 @@ pub async fn download_curves_csv(source: &str, form: &str, name: &str) -> Result
     Ok(resp.bytes().await.context("read curves csv")?.to_vec())
 }
 
+#[derive(Debug)]
 pub struct ProfileFiles {
     /// (file name we store as, bytes) for each impulse response found.
     pub irs: Vec<(String, Vec<u8>)>,
@@ -303,14 +315,11 @@ pub async fn download_profile(source: &str, form: &str, name: &str) -> Result<Pr
     // the response chart. Ignore failures.
     let mut extras = Vec::new();
     if let Ok(bytes) = download_curves_csv(source, form, name).await {
-        extras.push(("curves.csv".to_string(), bytes));
+        extras.push((CURVES_FILE.to_string(), bytes));
     }
 
     let mut irs = Vec::new();
-    for (rate, file_name) in [
-        (44100u32, "minphase_44100.wav"),
-        (48000, "minphase_48000.wav"),
-    ] {
+    for (rate, file_name) in IR_FILES {
         let url = format!(
             "{}/{}",
             base,
@@ -329,4 +338,59 @@ pub async fn download_profile(source: &str, form: &str, name: &str) -> Result<Pr
         bail!("This profile publishes no convolution impulse responses");
     }
     Ok(ProfileFiles { irs, extras })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn index_lists_profiles_by_name_with_the_best_source_first() {
+        let entries = parse_index(
+            "# Index\n\
+             - [Ether CX](./Zzz/over-ear/Ether%20CX) by Zzz\n\
+             - [Ether CX](./oratory1990/over-ear/Ether%20CX) by oratory1990\n\
+             - [1Custom SA02](./crinacle/711%20in-ear/1Custom%20SA02) by crinacle on 711\n\
+             - [Too short](./crinacle/thing) by nobody\n\
+             - not a link\n",
+        );
+        let got: Vec<_> = entries
+            .iter()
+            .map(|e| (e.source.as_str(), e.form.as_str(), e.name.as_str(), e.rank))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("crinacle", "711 in-ear", "1Custom SA02", 1),
+                ("oratory1990", "over-ear", "Ether CX", 0),
+                ("Zzz", "over-ear", "Ether CX", 5),
+            ]
+        );
+    }
+
+    #[test]
+    fn tree_marks_which_profiles_have_an_ir() {
+        let item = |path: &str| TreeItem {
+            path: path.into(),
+            kind: "blob".into(),
+        };
+        let entries = parse_tree(&[
+            item("Rtings/over-ear/A/A GraphicEQ.txt"),
+            item("Rtings/over-ear/A/A minimum phase 48000Hz.wav"),
+            item("Rtings/over-ear/B/B GraphicEQ.txt"),
+            item("Rtings/README.md"),
+        ]);
+        let got: Vec<_> = entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.has_ir))
+            .collect();
+        assert_eq!(got, [("A", true), ("B", false)]);
+    }
+
+    #[test]
+    fn names_survive_the_trip_through_a_url() {
+        let name = "Dan Clark Audio Æon (2 & 3) 100%";
+        assert_eq!(percent_decode(&encode_path_segment(name)), name);
+        assert_eq!(encode_path_segment("a b/c"), "a%20b/c");
+    }
 }

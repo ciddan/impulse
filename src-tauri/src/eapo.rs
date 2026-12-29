@@ -4,7 +4,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
+use impulse_core::profiles;
 use serde::Serialize;
 use winreg::enums::HKEY_LOCAL_MACHINE;
 use winreg::RegKey;
@@ -230,25 +231,5 @@ pub fn install_profile_files(
     profile_key: &str,
     files: &[(String, Vec<u8>)],
 ) -> Result<PathBuf> {
-    if files.is_empty() {
-        bail!("no profile files to install");
-    }
-    let dir = profiles_dir(config_dir).join(profile_key);
-    fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-    for (name, bytes) in files {
-        let path = dir.join(name);
-        fs::write(&path, bytes).with_context(|| format!("write {}", path.display()))?;
-    }
-    Ok(dir)
-}
-
-/// Filesystem-safe key for a profile.
-pub fn sanitize_key(source: &str, name: &str) -> String {
-    let raw = format!("{}__{}", source, name);
-    raw.chars()
-        .map(|c| match c {
-            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            c => c,
-        })
-        .collect()
+    profiles::install(&profiles_dir(config_dir), profile_key, files)
 }

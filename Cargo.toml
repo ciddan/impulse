@@ -1,0 +1,6 @@
+[workspace]
+resolver = "2"
+members = ["crates/impulse-core", "src-tauri"]
+# The Windows app only compiles for Windows, so plain `cargo test` covers what
+# builds everywhere.
+default-members = ["crates/impulse-core"]
