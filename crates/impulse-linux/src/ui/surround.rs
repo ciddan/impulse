@@ -7,7 +7,7 @@ use impulse_core::ash;
 use relm4::adw::prelude::*;
 use relm4::{adw, gtk, Sender};
 
-use impulse_linux::settings::{Listen, Settings, Space, SURROUND_MATCH_DB};
+use impulse_linux::settings::{Listen, Settings, Space, FILM_HEADROOM_DB};
 
 use super::app::Msg;
 use super::picker::{self, matches, Closer, Line};
@@ -143,13 +143,17 @@ impl SurroundPage {
         self.compare.set_active_name(listen.map(|c| c.1));
         self.quiet.set(false);
 
-        self.enabled.set_subtitle(if settings.surround {
-            "Music and other sounds play quieter, to match films"
-        } else if possible {
-            "Hear films with 5.1 or 7.1 sound all around you"
-        } else {
-            "Add your headphones in the Headphones tab first"
-        });
+        self.enabled.set_subtitle(
+            if settings.surround && settings.headroom_db > FILM_HEADROOM_DB {
+                "Loud film scenes may distort. Set Headroom to −8 dB on the Headphones tab to prevent that."
+            } else if settings.surround {
+                "Films with 5.1 or 7.1 sound play all around you"
+            } else if possible {
+                "Hear films with 5.1 or 7.1 sound all around you"
+            } else {
+                "Add your headphones in the Headphones tab first"
+            },
+        );
         self.enabled.set_sensitive(possible || settings.surround);
         self.compare_group.set_visible(settings.surround);
 
@@ -315,18 +319,17 @@ fn choose(
     dialog.present(Some(parent));
 }
 
-/// Ask before normal audio gets louder. `then` is sent once the volume is down.
-pub fn ask_volume_down(
+/// Ask before an output loses its EQ, and with it the headroom.
+pub fn ask_remove_last(
     parent: &impl IsA<gtk::Widget>,
-    what: &str,
     input: &Sender<Msg>,
     then: impl Fn() -> Msg + 'static,
 ) {
-    let louder = -SURROUND_MATCH_DB;
     ask(
         parent,
         "Turn Your Volume Down First",
-        &format!("{what} makes everything {louder:.0} dB louder. That is a lot on headphones."),
+        "These are the last headphones on this output. Without them it has no EQ, and everything \
+         gets much louder.",
         "It's Turned Down",
         input,
         then,

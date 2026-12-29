@@ -41,8 +41,8 @@ const INPUTS: [(&str, &str); 8] = [
 const LFE: &str = "in_lfe";
 const EARS: [&str; 2] = ["l", "r"];
 
-/// Makes films about as loud as music, before the EQ turns both down by
-/// [`crate::settings::SURROUND_MATCH_DB`]. Measured with five films.
+/// Makes films about as loud as their stereo version, so nothing jumps between
+/// films and other sounds. Measured with five films.
 const HEAD_GAIN: f32 = 0.659;
 /// The same for a film's channels simply added together.
 const PLAIN_GAIN: f32 = 0.8685;

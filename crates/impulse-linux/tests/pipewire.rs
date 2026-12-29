@@ -12,15 +12,13 @@ use std::time::Duration;
 
 use impulse_linux::engine::{Engine, Runner};
 use impulse_linux::pipewire::{set_default_output, Snapshot};
-use impulse_linux::settings::{Settings, SURROUND_MATCH_DB};
+use impulse_linux::settings::Settings;
 
 mod common;
 use common::*;
 
 const TONES: [u32; 8] = [30, 60, 110, 200, 370, 700, 1300, 1900];
 const TONE_LEVEL: f64 = 0.02;
-/// How much lower normal audio is while Surround is on.
-const MATCH_DB: f64 = SURROUND_MATCH_DB as f64;
 
 /// Level of a tone in dB relative to how it was played.
 fn tone_db(x: &[f64], f: u32) -> f64 {
@@ -195,18 +193,18 @@ fn headphone_eq_on_a_private_pipewire() {
     expect(
         "surround on",
         second(6),
-        |f| ir_db(300.0, f) - 10.0 + shelf(-8.0, f) + MATCH_DB,
+        |f| ir_db(300.0, f) - 10.0 + shelf(-8.0, f),
         right,
     );
     let quiet: Vec<f64> = second(7).iter().map(|s| s[0]).collect();
     let quiet = tone_db(&quiet, 1300);
     expect("surround on, EQ off", second(7), |_| quiet, 0.0);
     // Headroom went from 3 to 10 dB since the EQ was last off.
-    assert!((quiet - (level - 7.0 + MATCH_DB)).abs() < tolerance_db());
+    assert!((quiet - (level - 7.0)).abs() < tolerance_db());
     expect(
         "added headphones",
         second(9),
-        |f| ir_db(800.0, f) - 10.0 + MATCH_DB,
+        |f| ir_db(800.0, f) - 10.0,
         right,
     );
 

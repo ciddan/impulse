@@ -45,8 +45,7 @@ pub enum Msg {
     Surround(bool),
     SetUp,
     SurroundOn,
-    /// The volume is down, so normal audio may get louder.
-    SurroundOff,
+    /// The volume is down, so the EQ of an output may go.
     RemoveNow(usize),
     ChooseRoom,
     ChooseHead,
@@ -292,9 +291,8 @@ impl Component for App {
             Msg::Remove(i) => {
                 let last = |h| self.settings.is_last_on_device(h);
                 if self.settings.surround && self.settings.headphones.get(i).is_some_and(last) {
-                    let what = "Removing the last headphones on this output";
                     let input = sender.input_sender();
-                    surround::ask_volume_down(root, what, input, move || Msg::RemoveNow(i));
+                    surround::ask_remove_last(root, input, move || Msg::RemoveNow(i));
                 } else {
                     sender.input(Msg::RemoveNow(i));
                 }
@@ -363,7 +361,9 @@ impl Component for App {
                 }
             }
             Msg::SurroundOn => {
-                self.settings.surround = true;
+                if self.settings.turn_surround_on() {
+                    widgets.say("Headroom is lower now, so loud film scenes don't distort");
+                }
                 self.commit(widgets);
                 // Otherwise there would be no sound after logging in, until
                 // Impulse is opened.
@@ -376,10 +376,6 @@ impl Component for App {
                 });
             }
             Msg::Surround(false) => {
-                let what = "Turning Surround off";
-                surround::ask_volume_down(root, what, sender.input_sender(), || Msg::SurroundOff);
-            }
-            Msg::SurroundOff => {
                 self.settings.surround = false;
                 self.settings.listen = Listen::Space;
                 self.commit(widgets);

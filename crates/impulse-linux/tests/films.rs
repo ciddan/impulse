@@ -12,7 +12,7 @@ use impulse_core::fft::Complex;
 use impulse_core::surround::{Place, CHANNELS};
 use impulse_linux::engine::{Engine, Runner};
 use impulse_linux::pipewire::Snapshot;
-use impulse_linux::settings::{Listen, Settings, SURROUND_MATCH_DB};
+use impulse_linux::settings::{Listen, Settings};
 use impulse_linux::spaces::prepare;
 
 mod common;
@@ -161,7 +161,6 @@ fn every_channel_is_heard_where_it_belongs() {
     let after = |f: u32, ear: usize| {
         // The EQ's right side is half as loud.
         ir_db(EQ_CORNER, f as f64) - [0.0, 20.0 * 2f64.log10()][ear] - 3.0
-            + SURROUND_MATCH_DB as f64
     };
     let heard = |second: usize, f: u32, ear: usize| {
         let x: Vec<f64> = tape.second(second).iter().map(|s| s[ear]).collect();
@@ -242,8 +241,9 @@ fn every_channel_is_heard_where_it_belongs() {
         0.05,
     );
     assert!(heard(3, TONES[0], 1) < -60.0, "plain stereo leaks");
-    // With Surround off, everything is back up by the matched difference.
-    assert!(heard(8, TONES[0], 0) > heard(3, TONES[0], 0) + 3.0);
+    // Turning Surround off doesn't make normal sound louder or quieter: the film
+    // is now mixed down by PipeWire, which keeps the front as it is.
+    check("front with Surround off", heard(8, TONES[0], 0), 0.0, 0.05);
 
     // Changing the room may be a moment of silence, but never a louder one.
     let (before, after) = (4, 5);

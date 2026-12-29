@@ -132,8 +132,8 @@ impl Engine {
     /// call it away from the UI. One output failing doesn't hold up the others.
     pub fn apply(&mut self, settings: &Settings) -> Result<()> {
         let mut snapshot = Snapshot::now()?;
-        // Films count on the EQ being turned down for them, so Surround is the
-        // first to go and the last to come.
+        // Films only play through the EQ, so Surround is the first to go and the
+        // last to come.
         if !settings.surround {
             self.stop_except(&snapshot.film_filters(), None);
         }
