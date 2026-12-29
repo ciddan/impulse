@@ -146,6 +146,11 @@ fn every_channel_is_heard_where_it_belongs() {
     drop(Running(vec![film]));
     play(&mut running, "51", "FL,FR,FC,LFE,RL,RR");
     tape.mark();
+    // Most 5.1 films call their surround channels side, not rear.
+    let film = running.0.pop().unwrap();
+    drop(Running(vec![film]));
+    play(&mut running, "51", "FL,FR,FC,LFE,SL,SR");
+    tape.mark();
     // Surround off: the film is mixed down by PipeWire and goes to the EQ.
     settings.surround = false;
     change(&mut engine, &mut tape, &settings);
@@ -196,14 +201,19 @@ fn every_channel_is_heard_where_it_belongs() {
         }
     }
     // A 5.1 film stays 5.1: nothing is made up for the channels it doesn't have.
-    let rear = response(&made.head, TONES[3]);
-    let rear = db(head_gain * rear[RearLeft.channels()[1]].power().sqrt());
-    check(
-        "rear left at the far ear",
-        heard(6, TONES[3], 1),
-        rear,
-        0.05,
-    );
+    for (from, to) in [(RearLeft, SideLeft), (RearRight, SideRight)] {
+        let f = TONES[Place::ALL.iter().position(|p| *p == from).unwrap()];
+        let head = response(&made.head, f);
+        for (ear, ch) in to.channels().into_iter().enumerate() {
+            let alone = db(head_gain * head[ch].power().sqrt());
+            check(
+                &format!("{to:?} ear {ear}, 5.1 with sides"),
+                heard(7, f, ear),
+                alone,
+                0.05,
+            );
+        }
+    }
 
     // The LFE channel is 10 dB louder, the same at both ears, positions or not.
     let lfe = db(head_gain * made.bass.1) + 10.0;
@@ -233,7 +243,7 @@ fn every_channel_is_heard_where_it_belongs() {
     );
     assert!(heard(3, TONES[0], 1) < -60.0, "plain stereo leaks");
     // With Surround off, everything is back up by the matched difference.
-    assert!(heard(7, TONES[0], 0) > heard(3, TONES[0], 0) + 3.0);
+    assert!(heard(8, TONES[0], 0) > heard(3, TONES[0], 0) + 3.0);
 
     // Changing the room may be a moment of silence, but never a louder one.
     let (before, after) = (4, 5);

@@ -11,6 +11,8 @@ pub struct Sound {
     pub default: Option<String>,
     /// What plays through Impulse.
     pub playing: Vec<Stream>,
+    /// Another program that what is playing goes through instead.
+    pub taken_by: Option<String>,
     pub guard: Guard,
 }
 
@@ -47,6 +49,7 @@ impl Sound {
             outputs: s.outputs(),
             default: s.default_output().map(Into::into),
             playing,
+            taken_by: s.taken_by(),
             guard: match (s.guard_loaded(), s.guarded().is_empty()) {
                 (false, _) => Guard::Missing,
                 (true, true) => Guard::Idle,
@@ -74,6 +77,10 @@ impl Sound {
             };
             return ("No EQ".into(), why);
         };
+        if let Some(program) = &self.taken_by {
+            let why = format!("{program} has taken over the sound. Close it to use Impulse.");
+            return ("No EQ".into(), why);
+        }
         let playing: Vec<_> = self
             .playing
             .iter()
@@ -137,6 +144,7 @@ mod tests {
             }],
             default: Some("dac".into()),
             playing: Vec::new(),
+            taken_by: None,
             guard: Guard::Missing,
         }
     }
@@ -164,6 +172,11 @@ mod tests {
         assert_eq!(
             line(&sound, &settings),
             "HD 600 / Zen, stereo · mpv, 5.1 surround"
+        );
+        sound.taken_by = Some("Easy Effects".into());
+        assert_eq!(
+            line(&sound, &settings),
+            "No EQ / Easy Effects has taken over the sound. Close it to use Impulse."
         );
         assert_eq!(line(&Sound::default(), &settings), "No EQ / No output");
     }

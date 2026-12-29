@@ -21,6 +21,7 @@ pub struct Widgets {
     toasts: adw::ToastOverlay,
     spinner: adw::Spinner,
     now: adw::ActionRow,
+    now_icon: gtk::Image,
     enabled: gtk::Switch,
     /// Set while the app itself flips a switch.
     quiet: Rc<Cell<bool>>,
@@ -77,7 +78,8 @@ impl Widgets {
         // What is happening to the sound now
         let quiet = Rc::new(Cell::new(false));
         let now = adw::ActionRow::builder().use_markup(false).build();
-        now.add_prefix(&gtk::Image::from_icon_name("audio-headphones-symbolic"));
+        let now_icon = gtk::Image::new();
+        now.add_prefix(&now_icon);
         let enabled = gtk::Switch::builder()
             .valign(gtk::Align::Center)
             .tooltip_text("EQ on or off, at the same loudness")
@@ -182,6 +184,7 @@ impl Widgets {
             toasts,
             spinner,
             now,
+            now_icon,
             enabled,
             quiet,
             list,
@@ -211,6 +214,12 @@ impl Widgets {
         let (title, subtitle) = sound.headline(settings);
         self.now.set_title(&title);
         self.now.set_subtitle(&subtitle);
+        let (icon, classes): (_, &[&str]) = match (&sound.taken_by, current) {
+            (Some(_), Some(_)) => ("dialog-warning-symbolic", &["warning"]),
+            _ => ("audio-headphones-symbolic", &[]),
+        };
+        self.now_icon.set_icon_name(Some(icon));
+        self.now_icon.set_css_classes(classes);
         self.quiet.set(true);
         self.enabled.set_active(settings.enabled);
         self.compensate.set_active(settings.compensate_shelf);

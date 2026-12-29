@@ -100,6 +100,8 @@ impl Snapshot {
             .filter(|(_, info)| {
                 let p = &info["props"];
                 p["media.class"] == "Audio/Sink"
+                    // Filters of other programs, such as EasyEffects.
+                    && p["node.link-group"].is_null()
                     && (!p["device.id"].is_null() || p["factory.name"] == "support.null-audio-sink")
             })
             .filter_map(|(id, info)| {
@@ -148,27 +150,83 @@ impl Snapshot {
             .collect()
     }
 
-    /// The programs that play through a filter right now. Short system sounds
-    /// don't count, nor do Impulse's own nodes.
+    /// The programs that play something right now. Short system sounds don't
+    /// count, nor do Impulse's own nodes.
+    fn programs(&self) -> impl Iterator<Item = (u32, &Value)> {
+        self.nodes().filter(|(_, info)| {
+            let p = &info["props"];
+            info["state"] == "running"
+                && p["media.class"] == "Stream/Output/Audio"
+                && !is_own(info)
+                && !SYSTEM_SOUNDS.iter().any(|role| p["media.role"] == *role)
+        })
+    }
+
+    /// Another program, such as EasyEffects, that takes what is playing and
+    /// brings it to the output in use without going through Impulse.
+    pub fn taken_by(&self) -> Option<String> {
+        let (output, _) = self.node(self.default_output()?)?;
+        let taker = self
+            .programs()
+            .flat_map(|(id, _)| self.next(id))
+            .find(|&id| id != output && self.reaches(id, output))?;
+        let (_, info) = self.nodes().find(|(id, _)| *id == taker)?;
+        let p = &info["props"];
+        let name = ["node.description", "node.name"]
+            .iter()
+            .find_map(|k| p[*k].as_str())
+            .unwrap_or("Another program");
+        Some(name.strip_suffix(" Sink").unwrap_or(name).into())
+    }
+
+    /// Whether sound gets from one node to another past Impulse.
+    fn reaches(&self, from: u32, to: u32) -> bool {
+        let mut seen = vec![from];
+        let mut i = 0;
+        while let Some(&id) = seen.get(i) {
+            if id == to {
+                return true;
+            }
+            for next in self.next(id) {
+                if !seen.contains(&next) {
+                    seen.push(next);
+                }
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// Where sound goes from a node: along its links, and to the other nodes of
+    /// the same filter. Impulse's own are left out.
+    fn next(&self, id: u32) -> Vec<u32> {
+        let group = |info: &Value| info["props"]["node.link-group"].as_str().map(String::from);
+        let own_group = self
+            .nodes()
+            .find(|(n, _)| *n == id)
+            .and_then(|n| group(n.1));
+        self.nodes()
+            .filter(|(n, info)| {
+                *n != id
+                    && !is_own(info)
+                    && (self.linked(id, Some(*n))
+                        || own_group.is_some() && group(info) == own_group)
+            })
+            .map(|(n, _)| n)
+            .collect()
+    }
+
+    /// The programs that play through a filter right now.
     pub fn playing_through(&self, filter: &str) -> Vec<Stream> {
         let Some((sink, _)) = self.node(filter) else {
             return Vec::new();
         };
         let mut found = Vec::new();
-        for (id, info) in self.nodes() {
-            if info["state"] != "running"
-                || info["props"]["media.class"] != "Stream/Output/Audio"
-                || !self.linked(id, Some(sink))
-            {
+        for (id, info) in self.programs() {
+            if !self.linked(id, Some(sink)) {
                 continue;
             }
             let p = &info["props"];
-            let own = p["node.name"]
-                .as_str()
-                .is_some_and(|n| n.starts_with(OWN_PREFIX));
-            if own || SYSTEM_SOUNDS.iter().any(|role| p["media.role"] == *role) {
-                continue;
-            }
             let app = ["application.name", "node.name"]
                 .iter()
                 .find_map(|k| p[*k].as_str());
@@ -251,6 +309,11 @@ impl Snapshot {
             ],
         )
     }
+}
+
+fn is_own(node: &Value) -> bool {
+    let name = node["props"]["node.name"].as_str();
+    name.is_some_and(|n| n.starts_with(OWN_PREFIX))
 }
 
 /// Make an output the one everything plays to.
@@ -400,6 +463,38 @@ mod tests {
         let controls = s.filter_controls("impulse_eq_1").unwrap();
         assert_eq!(controls["gate_off:Gain 1"], 0.5);
         assert_eq!(controls["x:Freq"], 100.0);
+    }
+
+    #[test]
+    fn notices_another_program_taking_the_sound() {
+        let mut s = snapshot();
+        assert_eq!(s.taken_by(), None);
+        // As EasyEffects does it: a sink, effects behind it, and the output.
+        let part = |id, more: Value| {
+            let mut props = json!({ "node.link-group": "ee" });
+            props
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            node(id, props)
+        };
+        s.update(vec![
+            part(
+                5,
+                json!({ "media.class": "Audio/Sink", "node.name": "easyeffects_sink",
+                        "factory.name": "support.null-audio-sink",
+                        "node.description": "Easy Effects Sink" }),
+            ),
+            part(30, json!({ "node.name": "ee_level" })),
+            link(31, 30, 1),
+        ]);
+        assert_eq!(s.outputs().len(), 1, "it isn't an output");
+        assert_eq!(s.taken_by(), None, "nothing plays to it");
+        s.update(vec![link(6, 4, 5)]);
+        assert_eq!(s.taken_by().as_deref(), Some("Easy Effects"));
+        // Going through Impulse afterwards is fine.
+        s.update(vec![link(31, 30, 2)]);
+        assert_eq!(s.taken_by(), None);
     }
 
     #[test]
