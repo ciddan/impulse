@@ -50,11 +50,6 @@ impl Knockout {
         self.winners.extend(option.map(|i| three[i]).or(safest));
     }
 
-    /// Decide the last round again.
-    pub fn back(&mut self) {
-        self.winners.pop();
-    }
-
     pub fn winner(&self) -> Option<usize> {
         self.winners.get(ROUNDS - 1).copied()
     }
@@ -119,24 +114,8 @@ mod tests {
                 k.choose(None);
             }
             assert_eq!(k.winner(), Some(0));
+            k.choose(Some(1));
+            assert_eq!(k.winner(), Some(0), "it is over");
         }
-    }
-
-    #[test]
-    fn a_choice_can_be_changed() {
-        let mut k = all_orders().next().unwrap();
-        k.back();
-        let first = k.options();
-        k.choose(Some(2));
-        k.back();
-        assert_eq!((k.round(), k.options()), (Some(0), first));
-        for _ in 0..ROUNDS {
-            k.choose(Some(0));
-        }
-        let winner = k.winner();
-        k.choose(Some(1));
-        assert_eq!((k.round(), k.winner()), (None, winner));
-        k.back();
-        assert_eq!((k.round(), k.winner()), (Some(ROUNDS - 1), None));
     }
 }

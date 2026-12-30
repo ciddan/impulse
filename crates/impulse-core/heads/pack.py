@@ -19,6 +19,8 @@ import numpy as np
 
 SOFA_RATE, RATE = 44100, 48000
 LENGTH, FADE = 320, 32
+# Degrees above ear level.
+HEIGHTS = range(-30, 31, 10)
 # The same heads as 1 and 22, measured again.
 AGAIN = (96, 88)
 # This much time between the ears matters as much as 1 dB.
@@ -116,31 +118,38 @@ def rounds(d):
     return max(every, key=lambda r: min(map(least, r)))
 
 
+def ring(places, height):
+    """The 36 directions at a height, from the front around by the left."""
+    at = np.flatnonzero(np.abs(places[:, 1] - height) < 1)
+    at = at[places[at, 0].argsort()]
+    assert list(places[at, 0].round()) == list(range(0, 360, 10))
+    return at
+
+
 def pack(file, spectra):
+    """`spectra` has a row for every height."""
     size = round(4096 * RATE / SOFA_RATE / 2) * 2
     x = np.zeros((*spectra.shape[:-1], size // 2 + 1), complex)
     x[..., : spectra.shape[-1]] = spectra[..., : size // 2 + 1]
     # Counts the slight rounding of `size`: 0.01 %, far too little to hear.
-    y = np.fft.irfft(x, size)[..., :LENGTH].reshape(-1, LENGTH)
-    y[:, -FADE:] *= 0.5 + 0.5 * np.cos(np.pi * np.arange(FADE) / FADE)
+    y = np.fft.irfft(x, size)[..., :LENGTH].reshape(len(x), -1, LENGTH)
+    y[..., -FADE:] *= 0.5 + 0.5 * np.cos(np.pi * np.arange(FADE) / FADE)
     y = np.round(y / np.abs(y).max() * 32000).astype("<i2")
     with wave.open(str(file), "wb") as w:
-        w.setparams((len(y), 2, RATE, LENGTH, "NONE", None))
-        w.writeframes(y.T.tobytes())
+        w.setparams((y.shape[1], 2, RATE, len(y) * LENGTH, "NONE", None))
+        w.writeframes(y.transpose(0, 2, 1).tobytes())
 
 
 def main():
     ids, places, irs = load(Path(sys.argv[1]))
     weight = np.cos(np.radians(places[:, 1])) + 0.02
     spectra = evened_out(irs, weight / weight.sum())
-    level = np.flatnonzero(np.abs(places[:, 1]) < 1)
-    level = level[places[level, 0].argsort()]
-    azimuth = places[level, 0].round().astype(int)
-    assert list(azimuth) == list(range(0, 360, 10))
-    d = distances(spectra, irs, azimuth, level)
+    level = ring(places, 0)
+    d = distances(spectra, irs, range(0, 360, 10), level)
     chosen = nine(d)
+    rings = np.array([ring(places, h) for h in HEIGHTS])
     for i in chosen:
-        pack(Path(__file__).parent / f"pp{ids[i]}.wav", spectra[i, level])
+        pack(Path(__file__).parent / f"pp{ids[i]}.wav", spectra[i][rings])
     among = d[np.ix_(chosen, chosen)]
     print("heads, most typical first:", [ids[i] for i in chosen])
     print("rounds:", rounds(among))

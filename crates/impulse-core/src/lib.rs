@@ -6,6 +6,7 @@ pub mod autoeq;
 pub mod curves;
 pub mod fft;
 pub mod gain;
+pub mod head_guide;
 pub mod heads;
 pub mod knockout;
 pub mod profiles;

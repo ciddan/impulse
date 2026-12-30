@@ -28,12 +28,7 @@ impl Slider {
         scale.set_width_request(180);
         scale.set_valign(gtk::Align::Center);
         scale.update_property(&[gtk::accessible::Property::Label(title)]);
-        // Scrolling the page must never change the sound.
-        for c in scale.observe_controllers().into_iter().flatten() {
-            if let Ok(c) = c.downcast::<gtk::EventControllerScroll>() {
-                c.set_propagation_phase(gtk::PropagationPhase::None);
-            }
-        }
+        ignore_scrolling(&scale);
         let value = gtk::Label::builder()
             .width_chars(8)
             .xalign(1.0)
@@ -59,6 +54,15 @@ impl Slider {
         self.quiet.set(true);
         self.scale.set_value(v as f64);
         self.quiet.set(false);
+    }
+}
+
+/// Scrolling the page must never change the sound.
+pub fn ignore_scrolling(scale: &gtk::Scale) {
+    for c in scale.observe_controllers().into_iter().flatten() {
+        if let Ok(c) = c.downcast::<gtk::EventControllerScroll>() {
+            c.set_propagation_phase(gtk::PropagationPhase::None);
+        }
     }
 }
 

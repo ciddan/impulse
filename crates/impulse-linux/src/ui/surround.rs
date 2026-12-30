@@ -21,6 +21,7 @@ pub struct SurroundPage {
     voices: Slider,
     bass: adw::SwitchRow,
     head: adw::ActionRow,
+    height: adw::ActionRow,
     compare: adw::ToggleGroup,
     compare_group: adw::PreferencesGroup,
     /// Set while the app itself flips a switch.
@@ -123,6 +124,12 @@ impl SurroundPage {
             .build();
         open(&guide, || Msg::FindMyHead);
         group.add(&guide);
+        let height = adw::ActionRow::builder()
+            .title("Adjust the height")
+            .subtitle("If sounds seem to come from above or below you with My Head")
+            .build();
+        open(&height, || Msg::AdjustHeight);
+        group.add(&height);
         page.append(&group);
 
         Self {
@@ -133,6 +140,7 @@ impl SurroundPage {
             voices,
             bass,
             head,
+            height,
             compare,
             compare_group,
             quiet,
@@ -164,6 +172,7 @@ impl SurroundPage {
 
         self.room.set_subtitle(&room_name(space));
         self.head.set_subtitle(&head_name(&space.head));
+        self.height.set_visible(space.my_head.is_some());
         self.amount.set(space.amount);
         self.voices.set(space.voices);
         for row in [
@@ -187,7 +196,7 @@ fn room_name(space: &Space) -> String {
 }
 
 fn head_name(id: &str) -> String {
-    if people::find(id).is_some() {
+    if people::Fit::find(id).is_some() {
         return MY_HEAD.into();
     }
     match ash::HEADS.iter().find(|h| h.id == id) {
@@ -427,6 +436,7 @@ mod tests {
         space.room = Some("Mine".into());
         assert_eq!(room_name(&space), "Mine");
         assert_eq!(head_name(&space.head), "KEMAR");
-        assert_eq!(head_name(people::HEADS[4].id), MY_HEAD);
+        let lowered = people::Fit::new(4).at_height(-10);
+        assert_eq!(head_name(&lowered.id()), MY_HEAD);
     }
 }

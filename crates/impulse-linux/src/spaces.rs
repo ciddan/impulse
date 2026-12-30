@@ -9,8 +9,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
+use impulse_core::ash;
+use impulse_core::heads::Fit;
 use impulse_core::surround::{write_ears, Balance, Recording};
-use impulse_core::{ash, heads};
 use serde::{Deserialize, Serialize};
 
 /// Change this when files are prepared differently, so old ones are replaced.
@@ -44,8 +45,8 @@ pub fn recording_file(data_dir: &Path, name: &str) -> PathBuf {
 pub async fn fetch(data_dir: &Path, name: &str) -> Result<()> {
     let file = recording_file(data_dir, name);
     if !file.is_file() {
-        let bytes = match heads::find(name) {
-            Some(head) => head.recording(),
+        let bytes = match Fit::find(name) {
+            Some(fit) => fit.recording(),
             None => ash::download(name).await?,
         };
         store(&file, &bytes)?;
@@ -94,7 +95,7 @@ pub fn add_own(data_dir: &Path, file: &Path) -> Result<String> {
 }
 
 fn comes_with_impulse(name: &str) -> bool {
-    ash::has(name) || heads::find(name).is_some()
+    ash::has(name) || Fit::find(name).is_some()
 }
 
 /// Names of the user's own recordings, each both a head and a room.
@@ -226,7 +227,7 @@ pub(crate) mod tests {
     #[test]
     fn heads_from_the_guide_need_no_download() {
         let dir = recordings("guide-head");
-        let head = heads::HEADS[3].id;
+        let head = &Fit::new(3).at_height(-20).id();
         let fetching = relm4::tokio::runtime::Runtime::new().unwrap();
         fetching.block_on(fetch(&dir, head)).unwrap();
         assert!(prepare(&dir, head, None).unwrap().head.is_file());

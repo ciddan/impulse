@@ -44,8 +44,63 @@ pub static HEADS: [Head; 9] = [
 /// Which to compare, so the three are easy to tell apart.
 pub const ROUNDS: [Three; 3] = [[0, 3, 5], [1, 6, 7], [2, 4, 8]];
 
-pub fn find(id: &str) -> Option<&'static Head> {
-    HEADS.iter().find(|h| h.id == id)
+/// How far below and above ear level a head was measured, in degrees.
+const HIGHEST: i32 = 30;
+pub const HEIGHT_STEP: i32 = 10;
+/// In the order the files have them.
+pub const HEIGHTS: usize = (2 * HIGHEST / HEIGHT_STEP) as usize + 1;
+
+/// One of the heads, raised or lowered to suit the user: someone who hears sounds
+/// too high gets what this head hears from below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fit {
+    /// Which of [`HEADS`].
+    pub head: usize,
+    /// Which of the heights, from the lowest.
+    height: usize,
+}
+
+impl Fit {
+    pub fn new(head: usize) -> Self {
+        let height = HEIGHTS / 2;
+        Self { head, height }
+    }
+
+    /// The other way around from [`Fit::id`].
+    pub fn find(id: &str) -> Option<Self> {
+        (0..HEADS.len())
+            .flat_map(|head| Self::new(head).all_heights())
+            .find(|fit| fit.id() == id)
+    }
+
+    pub fn all_heights(self) -> impl Iterator<Item = Self> {
+        (0..HEIGHTS).map(move |height| Self { height, ..self })
+    }
+
+    /// Degrees up from ear level.
+    pub fn height(self) -> i32 {
+        self.height as i32 * HEIGHT_STEP - HIGHEST
+    }
+
+    /// The closest there is to so many degrees.
+    pub fn at_height(self, degrees: i32) -> Self {
+        let off = |fit: &Self| (fit.height() - degrees).abs();
+        self.all_heights().min_by_key(off).unwrap()
+    }
+
+    /// For the settings, and the name of its files.
+    pub fn id(self) -> String {
+        let head = HEADS[self.head].id;
+        match self.height() {
+            0 => head.into(),
+            degrees => format!("{head}_{degrees:+}"),
+        }
+    }
+
+    /// How many of [`HEADS`] and heights come before this one.
+    pub fn index(self) -> usize {
+        self.head * HEIGHTS + self.height
+    }
 }
 
 /// Where a loudspeaker for films stands, as a direction: from the front around by
@@ -62,16 +117,21 @@ fn direction(place: Place) -> usize {
     }
 }
 
-impl Head {
+impl Fit {
     /// The left and the right ear for each direction, one after the other.
-    fn ears(&self) -> Vec<Vec<f64>> {
-        let (rate, ears) = read_wav(self.wav).expect("a head that comes with Impulse");
+    fn ears(self) -> Vec<Vec<f64>> {
+        let wav = HEADS[self.head].wav;
+        let (rate, ears) = read_wav(wav).expect("a head that comes with Impulse");
         assert_eq!((rate, ears.len()), (RATE, 2 * DIRECTIONS));
-        ears
+        let of_height = |ear: &Vec<f64>| {
+            let length = ear.len() / HEIGHTS;
+            ear[self.height * length..][..length].to_vec()
+        };
+        ears.iter().map(of_height).collect()
     }
 
     /// As a file like the ones [`crate::surround::Recording`] reads.
-    pub fn recording(&self) -> Vec<u8> {
+    pub fn recording(self) -> Vec<u8> {
         let ears = self.ears();
         let mut channels = vec![Vec::new(); CHANNELS];
         for place in Place::ALL {
@@ -86,7 +146,7 @@ impl Head {
 
     /// A sound going around this head once, clockwise from the front. It can be
     /// repeated without a break.
-    pub fn circle(&self) -> Vec<[f32; 2]> {
+    pub fn circle(self) -> Vec<[f32; 2]> {
         let ears = self.ears();
         let mut noise = noise();
         let mut sound = vec![[0.0; 2]; CIRCLE];
@@ -174,10 +234,44 @@ mod tests {
         x.into_iter().map(|v| v * v).sum()
     }
 
+    /// Every head at ear level, and one as low and as high as it gets.
+    fn fits() -> impl Iterator<Item = Fit> {
+        let level = (0..HEADS.len()).map(Fit::new);
+        level.chain([-HIGHEST, HIGHEST].map(|h| Fit::new(0).at_height(h)))
+    }
+
+    #[test]
+    fn a_fit_can_be_found_by_its_id() {
+        let mut all: Vec<Fit> = (0..HEADS.len())
+            .flat_map(|head| Fit::new(head).all_heights())
+            .collect();
+        for (i, fit) in all.iter().enumerate() {
+            assert_eq!(Fit::find(&fit.id()), Some(*fit));
+            assert_eq!(fit.index(), i);
+        }
+        assert_eq!(all.remove(0).id(), "hutubs_pp32_-30");
+        // What the settings had before there were heights.
+        assert_eq!(Fit::new(0).id(), "hutubs_pp32");
+        for id in ["_Studio_C_KU100", "hutubs_pp32_+5", "hutubs_pp1", ""] {
+            assert_eq!(Fit::find(id), None);
+        }
+        let high = Fit::new(4).at_height(20);
+        assert_eq!((high.head, high.height()), (4, 20));
+        assert_eq!(high.at_height(-99).height(), -30);
+    }
+
+    #[test]
+    fn every_height_is_different() {
+        let heights: Vec<_> = Fit::new(0).all_heights().map(Fit::ears).collect();
+        for (i, a) in heights.iter().enumerate() {
+            assert!(heights[..i].iter().all(|b| a[0] != b[0]));
+        }
+    }
+
     #[test]
     fn every_head_works_as_a_recording() {
         let dir = crate::test_dir("heads");
-        for h in &HEADS {
+        for h in fits() {
             let file = dir.join("head.wav");
             std::fs::write(&file, h.recording()).unwrap();
             let r = Recording::read(&file).unwrap();
@@ -188,7 +282,7 @@ mod tests {
                     Place::FrontLeft | Place::SideLeft | Place::RearLeft => (left, right),
                     _ => (right, left),
                 };
-                assert!(near > 2.0 * far, "{} {p:?}: {near} {far}", h.id);
+                assert!(near > 2.0 * far, "{} {p:?}: {near} {far}", h.id());
             }
             let room: f64 = r.room.iter().map(energy).sum();
             assert!(
@@ -200,7 +294,7 @@ mod tests {
 
     #[test]
     fn the_sound_goes_around_clockwise() {
-        for h in &HEADS {
+        for h in fits() {
             let sound = h.circle();
             assert_eq!(sound.len(), 6 * RATE as usize);
             let louder_right = |degrees: usize| {
@@ -218,33 +312,33 @@ mod tests {
                 } else {
                     db * right > 4.0
                 };
-                assert!(fits, "{} at {degrees}: {db}", h.id);
+                assert!(fits, "{} at {degrees}: {db}", h.id());
             }
         }
     }
 
     #[test]
     fn no_head_is_louder_than_another_or_too_loud() {
-        for h in &HEADS {
+        for h in fits() {
             let sound = h.circle();
             let peak = sound.iter().flatten().fold(0.0f32, |m, v| m.max(v.abs()));
             let power: f32 = sound.iter().flatten().map(|v| v * v).sum();
             let db = 10.0 * (power / sound.len() as f32).log10();
-            assert!((-34.0..=-30.0).contains(&db), "{}: {db}", h.id);
-            assert!(peak < 0.5, "{}: {peak}", h.id);
+            assert!((-34.0..=-30.0).contains(&db), "{}: {db}", h.id());
+            assert!(peak < 0.5, "{}: {peak}", h.id());
         }
     }
 
     #[test]
     fn nothing_clicks_not_even_when_it_starts_over() {
-        for h in &HEADS {
+        for h in fits() {
             let sound = h.circle();
             let level = |part: &[[f32; 2]]| part.iter().flatten().map(|v| v * v).sum::<f32>();
             let levels: Vec<f32> = sound.chunks(RATE as usize / 200).map(level).collect();
             let next = levels.iter().cycle().skip(1);
             let rise = levels.iter().zip(next).map(|(a, b)| b / a);
             let rise = 10.0 * rise.fold(0.0, f32::max).log10();
-            assert!(rise < 9.0, "{}: {rise} dB in 5 ms", h.id);
+            assert!(rise < 9.0, "{}: {rise} dB in 5 ms", h.id());
         }
     }
 
@@ -253,7 +347,5 @@ mod tests {
         let mut all = ROUNDS.concat();
         all.sort();
         assert_eq!(all, Vec::from_iter(0..HEADS.len()));
-        assert!(HEADS.iter().all(|h| find(h.id).is_some()));
-        assert!(find("_Studio_C_KU100").is_none());
     }
 }

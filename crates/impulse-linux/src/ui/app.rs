@@ -7,6 +7,7 @@ use std::time::Duration;
 use anyhow::Result;
 use impulse_core::autoeq::{self, HeadphoneEntry};
 use impulse_core::curves::CurveData;
+use impulse_core::heads::Fit;
 use relm4::adw::prelude::*;
 use relm4::{adw, gtk, Component, ComponentParts, ComponentSender};
 
@@ -53,6 +54,8 @@ pub enum Msg {
     Room(Option<String>),
     Head(String),
     FindMyHead,
+    /// Raise or lower the one from the guide.
+    AdjustHeight,
     /// The guide found this one.
     MyHead(String),
     RoomAmount(f64),
@@ -419,7 +422,18 @@ impl Component for App {
                 }
             }
             Msg::FindMyHead => {
-                guide::open(root, self.settings.surround, sender.input_sender());
+                guide::open(root, None, self.settings.surround, sender.input_sender());
+            }
+            Msg::AdjustHeight => {
+                let mine = self.settings.space.my_head.as_deref();
+                if let Some(fit) = mine.and_then(Fit::find) {
+                    guide::open(
+                        root,
+                        Some(fit),
+                        self.settings.surround,
+                        sender.input_sender(),
+                    );
+                }
             }
             Msg::MyHead(head) => {
                 self.settings.space.my_head = Some(head.clone());

@@ -1,5 +1,5 @@
-//! Playing the guide's sounds: switching between heads without clicks, and
-//! knowing where the sound is right now, for the picture.
+//! Playing the guide's sounds: switching between heads while the sound goes on
+//! around, and knowing where it is right now, for the picture.
 
 use std::io::Write;
 use std::process::{Child, Command, Stdio};
@@ -9,14 +9,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use impulse_core::heads::{CIRCLE, HEADS, RATE};
+use impulse_core::heads::{Fit, CIRCLE, HEADS, HEIGHTS, RATE};
 
 /// Unlike the names of Impulse's filters, so this gets the EQ and the crash guard
 /// like any other program.
 pub const NODE_NAME: &str = "impulse-guide";
 
 type Sound = Vec<[f32; 2]>;
-type Sounds = [OnceLock<Sound>; HEADS.len()];
+/// Those made so far, by [`Fit::index`].
+type Sounds = [OnceLock<Sound>; HEADS.len() * HEIGHTS];
 
 const BLOCK: usize = 480;
 const FADE: usize = 480;
@@ -28,7 +29,8 @@ const DELAY: Duration = Duration::from_millis(120);
 /// Plays until dropped.
 pub struct Audition {
     /// Which head to hear, or none.
-    wanted: Option<Sender<Option<usize>>>,
+    wanted: Option<Sender<Option<Fit>>>,
+    sounds: Arc<Sounds>,
     /// When the sound that plays now started in front.
     since: Arc<Mutex<Option<Instant>>>,
     player: Arc<Mutex<Child>>,
@@ -51,31 +53,39 @@ impl Audition {
             .context("start pw-cat")?;
         let to = player.stdin.take().context("start pw-cat")?;
 
-        let sounds: Arc<Sounds> = Arc::default();
-        for head in 0..HEADS.len() {
-            let sounds = sounds.clone();
-            thread::spawn(move || make(&sounds, head));
-        }
+        let sounds = Arc::new([const { OnceLock::new() }; _]);
+        let made = Arc::clone(&sounds);
         let (wanted, orders) = mpsc::channel();
         let since = Arc::default();
         let now = Arc::clone(&since);
         thread::spawn(move || {
-            if feed(to, orders, &sounds, &now).is_err() {
+            if feed(to, orders, &made, &now).is_err() {
                 *now.lock().unwrap() = None;
                 failed();
             }
         });
         Ok(Self {
             wanted: Some(wanted),
+            sounds,
             since,
             player: Arc::new(Mutex::new(player)),
         })
     }
 
-    /// Hear a head, from the front, or nothing.
-    pub fn play(&self, head: Option<usize>) {
+    /// Make sounds that will be needed soon, so they start right away.
+    pub fn prepare(&self, fits: impl IntoIterator<Item = Fit>) {
+        for fit in fits {
+            let sounds = self.sounds.clone();
+            thread::spawn(move || make(&sounds, fit));
+        }
+    }
+
+    /// Hear a head, or nothing. The sound carries on from where it is, or starts in
+    /// front if there was none.
+    pub fn play(&self, fit: Option<Fit>) {
+        self.prepare(fit.filter(|f| self.sounds[f.index()].get().is_none()));
         if let Some(wanted) = &self.wanted {
-            let _ = wanted.send(head);
+            let _ = wanted.send(fit);
         }
     }
 
@@ -105,8 +115,8 @@ fn angle(since: Duration) -> f64 {
     circles.fract() * 360.0
 }
 
-fn make(sounds: &Sounds, head: usize) {
-    sounds[head].get_or_init(|| HEADS[head].circle());
+fn make(sounds: &Sounds, fit: Fit) {
+    sounds[fit.index()].get_or_init(|| fit.circle());
 }
 
 /// Write sound in small blocks, just ahead of time, so switching is quick. A head
@@ -115,7 +125,7 @@ fn make(sounds: &Sounds, head: usize) {
 /// any more.
 fn feed(
     mut to: impl Write,
-    orders: Receiver<Option<usize>>,
+    orders: Receiver<Option<Fit>>,
     sounds: &Sounds,
     since: &Mutex<Option<Instant>>,
 ) -> std::io::Result<()> {
@@ -125,7 +135,7 @@ fn feed(
     let mut waiting = None;
     loop {
         match orders.try_recv() {
-            Ok(Some(head)) => waiting = Some(head),
+            Ok(Some(fit)) => waiting = Some(fit),
             Ok(None) => {
                 waiting = None;
                 mixer.play(None);
@@ -138,10 +148,11 @@ fn feed(
                 ending = true;
             }
         }
-        if let Some(sound) = waiting.and_then(|head: usize| sounds[head].get()) {
+        if let Some(sound) = waiting.and_then(|fit: Fit| sounds[fit.index()].get()) {
             waiting = None;
             mixer.play(Some(sound));
-            *since.lock().unwrap() = Some(Instant::now() + DELAY);
+            let mut since = since.lock().unwrap();
+            since.get_or_insert_with(|| Instant::now() + DELAY);
         }
         let block: Vec<u8> = (0..BLOCK)
             .flat_map(|_| mixer.next())
@@ -159,7 +170,8 @@ fn feed(
     }
 }
 
-/// Repeats a sound, and fades from one to the other when it changes.
+/// Repeats a sound, and fades from one to the other when it changes. The next one
+/// carries on where the last one was.
 #[derive(Default)]
 struct Mixer<'a> {
     playing: Option<(&'a [[f32; 2]], usize)>,
@@ -171,7 +183,8 @@ struct Mixer<'a> {
 impl<'a> Mixer<'a> {
     fn play(&mut self, sound: Option<&'a [[f32; 2]]>) {
         self.leaving = self.playing.take();
-        self.playing = sound.map(|s| (s, 0));
+        let at = self.leaving.map_or(0, |(_, at)| at);
+        self.playing = sound.map(|s| (s, at));
         self.fade = FADE;
     }
 
@@ -203,7 +216,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn switching_starts_in_front_and_never_jumps() {
+    fn switching_never_jumps() {
         let (a, b) = (vec![[0.5, 0.5]; 700], vec![[0.0, 0.0]; 700]);
         let mut m = Mixer::default();
         assert_eq!(m.next(), [0.0; 2]);
@@ -234,6 +247,24 @@ mod tests {
     }
 
     #[test]
+    fn the_next_sound_carries_on_from_the_same_place() {
+        let sound: Vec<_> = (0..1000).map(|n| [n as f32; 2]).collect();
+        let same = sound.clone();
+        let mut m = Mixer::default();
+        let hear = |m: &mut Mixer, n: usize| (0..n).map(|_| m.next()[0]).last();
+        m.play(Some(&sound));
+        assert_eq!(hear(&mut m, 700), Some(699.0));
+        m.play(Some(&same));
+        assert_eq!(hear(&mut m, 200), Some(899.0));
+        assert_eq!(hear(&mut m, 400), Some(299.0));
+        // After a silence it starts over.
+        m.play(None);
+        hear(&mut m, 1000);
+        m.play(Some(&same));
+        assert_eq!(hear(&mut m, 600), Some(599.0));
+    }
+
+    #[test]
     fn the_picture_goes_around_in_six_seconds() {
         let at = |ms| angle(Duration::from_millis(ms)).round();
         assert_eq!((at(0), at(100), at(1500)), (0.0, 6.0, 90.0));
@@ -242,11 +273,11 @@ mod tests {
 
     #[test]
     fn it_ends_when_nobody_listens_and_fails_when_the_player_is_gone() {
-        let sounds = Sounds::default();
-        make(&sounds, 0);
+        let sounds: Sounds = [const { OnceLock::new() }; _];
+        make(&sounds, Fit::new(0));
         let since = Mutex::default();
         let (order, orders) = mpsc::channel();
-        order.send(Some(0)).unwrap();
+        order.send(Some(Fit::new(0))).unwrap();
         drop(order);
         let mut written = Vec::new();
         feed(&mut written, orders, &sounds, &since).unwrap();

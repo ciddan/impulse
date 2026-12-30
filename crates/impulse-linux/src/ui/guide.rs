@@ -1,18 +1,20 @@
 //! The guide that finds a head to suit the user: listen to three at a time, pick
-//! one, and save the winner.
+//! one, get its height right, and save it. `impulse_core::head_guide` has the steps.
 
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{FRAC_PI_2, TAU};
 use std::rc::Rc;
 
-use impulse_core::heads::{HEADS, ROUNDS as FIRST_ROUNDS};
-use impulse_core::knockout::{Knockout, ROUNDS};
+use impulse_core::head_guide::{Guide as Steps, Step};
+use impulse_core::heads::{Fit, HEADS, HEIGHTS, HEIGHT_STEP};
+use impulse_core::knockout::ROUNDS;
 use relm4::adw::prelude::*;
 use relm4::{adw, gtk, Sender};
 
 use impulse_linux::audition::Audition;
 
 use super::app::Msg;
+use super::slider::ignore_scrolling;
 
 struct Guide {
     dialog: adw::Dialog,
@@ -21,6 +23,9 @@ struct Guide {
     title: gtk::Label,
     text: gtk::Label,
     picture: gtk::DrawingArea,
+    /// Up is higher, in steps from ear level.
+    height: gtk::Scale,
+    height_box: gtk::Box,
     sounds: gtk::Box,
     options: Vec<gtk::ToggleButton>,
     same: gtk::Button,
@@ -28,15 +33,25 @@ struct Guide {
     input: Sender<Msg>,
     /// Whether Surround is on, for what to say at the end.
     surround: bool,
+    steps: RefCell<Steps>,
     /// None until the user starts.
-    knockout: RefCell<Option<Knockout>>,
     audition: RefCell<Option<Audition>>,
-    /// Set while the guide itself changes the buttons.
+    /// Set while the guide itself changes the buttons or the slider.
     quiet: Cell<bool>,
 }
 
-pub fn open(parent: &impl IsA<gtk::Widget>, surround: bool, input: &Sender<Msg>) {
-    let header = adw::WindowTitle::new("Find Your Head", "");
+/// `known` is a head from before, to only adjust the height of.
+pub fn open(
+    parent: &impl IsA<gtk::Widget>,
+    known: Option<Fit>,
+    surround: bool,
+    input: &Sender<Msg>,
+) {
+    let name = match known {
+        Some(_) => "Adjust the Height",
+        None => "Find Your Head",
+    };
+    let header = adw::WindowTitle::new(name, "");
     let back = gtk::Button::builder()
         .icon_name("go-previous-symbolic")
         .tooltip_text("Back")
@@ -61,6 +76,32 @@ pub fn open(parent: &impl IsA<gtk::Widget>, surround: bool, input: &Sender<Msg>)
     picture.update_property(&[gtk::accessible::Property::Label(
         "Your head from above, with a dot that goes around it",
     )]);
+    let most = (HEIGHTS / 2) as f64;
+    let height = gtk::Scale::with_range(gtk::Orientation::Vertical, -most, most, 1.0);
+    height.set_inverted(true);
+    height.set_vexpand(true);
+    height.set_halign(gtk::Align::Center);
+    height.set_round_digits(0);
+    height.set_has_origin(false);
+    for step in 0..HEIGHTS {
+        height.add_mark(step as f64 - most, gtk::PositionType::Right, None);
+    }
+    height.update_property(&[gtk::accessible::Property::Label("Height of the sound")]);
+    ignore_scrolling(&height);
+    let height_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .build();
+    height_box.append(&gtk::Label::new(Some("Higher")));
+    height_box.append(&height);
+    height_box.append(&gtk::Label::new(Some("Lower")));
+    let middle = gtk::Box::builder()
+        .spacing(18)
+        .halign(gtk::Align::Center)
+        .build();
+    middle.append(&picture);
+    middle.append(&height_box);
+
     let sounds = gtk::Box::builder().spacing(12).homogeneous(true).build();
     let options: Vec<_> = (1..=3)
         .map(|n| {
@@ -92,7 +133,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, surround: bool, input: &Sender<Msg>)
         .build();
     page.append(&title);
     page.append(&text);
-    page.append(&picture);
+    page.append(&middle);
     page.append(&sounds);
     page.append(&next);
     page.append(&same);
@@ -105,7 +146,7 @@ pub fn open(parent: &impl IsA<gtk::Widget>, surround: bool, input: &Sender<Msg>)
             .build(),
     ));
     let dialog = adw::Dialog::builder()
-        .title("Find Your Head")
+        .title(name)
         .content_width(480)
         .content_height(620)
         .child(&view)
@@ -118,13 +159,15 @@ pub fn open(parent: &impl IsA<gtk::Widget>, surround: bool, input: &Sender<Msg>)
         title,
         text,
         picture,
+        height,
+        height_box,
         sounds,
         options,
         same,
         next,
         input: input.clone(),
         surround,
-        knockout: RefCell::default(),
+        steps: RefCell::new(Steps::new(known)),
         audition: RefCell::default(),
         quiet: Cell::new(false),
     });
@@ -163,6 +206,13 @@ impl Guide {
         }
 
         let weak = Rc::downgrade(self);
+        self.height.connect_value_changed(move |s| {
+            if let Some(guide) = weak.upgrade() {
+                guide.set_height(s.value().round() as i32 * HEIGHT_STEP);
+            }
+        });
+
+        let weak = Rc::downgrade(self);
         let drawn = Cell::new(None);
         self.picture.add_tick_callback(move |area, _| {
             let Some(guide) = weak.upgrade() else {
@@ -196,7 +246,13 @@ impl Guide {
         self.options.iter().position(|b| b.is_active())
     }
 
-    /// Hear a sound, and pick it. One that is picked already starts again.
+    fn play(&self, fit: Option<Fit>) {
+        if let Some(audition) = &*self.audition.borrow() {
+            audition.play(fit);
+        }
+    }
+
+    /// Hear a sound, and pick it.
     fn listen(&self, i: usize) {
         if self.quiet.replace(true) {
             return;
@@ -206,23 +262,33 @@ impl Guide {
         }
         self.quiet.set(false);
         self.next.set_sensitive(true);
-        let options = self.knockout.borrow().as_ref().and_then(Knockout::options);
-        if let (Some(options), Some(audition)) = (options, &*self.audition.borrow()) {
-            audition.play(Some(options[i]));
+        if let Step::Compare(knockout) = self.steps.borrow().step() {
+            self.play(knockout.options().map(|heads| Fit::new(heads[i])));
+        }
+    }
+
+    /// Hear the head at another height, right away.
+    fn set_height(&self, degrees: i32) {
+        if self.quiet.get() {
+            return;
+        }
+        self.steps.borrow_mut().set_height(degrees);
+        if let Step::Height(fit) = self.steps.borrow().step() {
+            self.play(Some(*fit));
         }
     }
 
     fn go_on(&self) {
-        if self.knockout.borrow().is_none() {
-            return self.start();
-        }
-        let winner = self.knockout.borrow().as_ref().and_then(Knockout::winner);
-        match winner {
-            Some(head) => {
-                self.input.emit(Msg::MyHead(HEADS[head].id.into()));
-                self.dialog.close();
+        let step = self.steps.borrow().step().clone();
+        match step {
+            Step::Welcome => self.start(),
+            Step::Compare(_) => self.choose(self.picked()),
+            Step::Height(fit) if self.steps.borrow().only_height() => self.save(fit),
+            Step::Height(_) => {
+                self.steps.borrow_mut().accept_height();
+                self.show();
             }
-            None => self.choose(self.picked()),
+            Step::Ready(fit) => self.save(fit),
         }
     }
 
@@ -231,9 +297,12 @@ impl Guide {
         let failed = move || input.emit(Msg::Say("The sound stopped. Try the guide again."));
         match Audition::start(failed) {
             Ok(a) => {
-                let random = |below| gtk::glib::random_int_range(0, below as i32) as usize;
+                if !self.steps.borrow().only_height() {
+                    a.prepare((0..HEADS.len()).map(Fit::new));
+                }
                 *self.audition.borrow_mut() = Some(a);
-                *self.knockout.borrow_mut() = Some(Knockout::new(FIRST_ROUNDS, random));
+                let random = |below| gtk::glib::random_int_range(0, below as i32) as usize;
+                self.steps.borrow_mut().start(random);
                 self.show();
             }
             Err(_) => {
@@ -245,80 +314,129 @@ impl Guide {
     }
 
     fn choose(&self, option: Option<usize>) {
-        if let Some(k) = &mut *self.knockout.borrow_mut() {
-            k.choose(option);
-        }
+        self.steps.borrow_mut().choose(option);
         self.show();
+    }
+
+    fn save(&self, fit: Fit) {
+        self.input.emit(Msg::MyHead(fit.id()));
+        self.dialog.close();
     }
 
     fn go_back(&self) {
-        let first = |k: &Knockout| k.round() == Some(0);
-        if self.knockout.borrow().as_ref().is_some_and(first) {
-            self.knockout.take();
+        self.steps.borrow_mut().back();
+        if let Step::Welcome = self.steps.borrow().step() {
             self.audition.take();
-        } else if let Some(k) = &mut *self.knockout.borrow_mut() {
-            k.back();
         }
         self.show();
     }
 
-    /// Show the step the user is at, in silence.
+    /// Show the step the user is at. It is silent, except for the height: there the
+    /// sound goes on, so the slider can be heard.
     fn show(&self) {
-        if let Some(a) = &*self.audition.borrow() {
-            a.play(None);
+        let steps = self.steps.borrow();
+        let step = steps.step();
+        let round = match step {
+            Step::Compare(knockout) => knockout.round(),
+            _ => None,
+        };
+        let height = match step {
+            Step::Height(fit) => Some(*fit),
+            _ => None,
+        };
+        if let (Some(fit), Some(audition)) = (height, &*self.audition.borrow()) {
+            audition.prepare(fit.all_heights());
         }
+        self.play(height);
         self.quiet.set(true);
         for b in &self.options {
             b.set_active(false);
         }
+        if let Some(fit) = height {
+            self.height.set_value((fit.height() / HEIGHT_STEP) as f64);
+        }
         self.quiet.set(false);
 
-        let knockout = self.knockout.borrow();
-        let started = knockout.is_some();
-        let round = knockout.as_ref().and_then(Knockout::round);
-        let (subtitle, title, text, next) = match round {
-            None if !started => (
-                String::new(),
-                "Find the Head That Suits You",
-                "Everyone’s ears shape sound a little differently. You’ll hear a sound go around you \
-                 in three versions at a time, and pick the best one.\n\nPut your headphones on, pause \
-                 anything else that plays, and turn your volume down a little to begin with.",
-                "Start",
-            ),
-            None => (
-                String::new(),
-                "Your Head Is Ready",
-                if self.surround {
-                    "Surround will use it from now on. You’ll find it as “My Head” in the list of heads."
-                } else {
-                    "Surround will use it when you turn it on. You’ll find it as “My Head” in the list \
-                     of heads."
-                },
-                "Save",
-            ),
-            Some(n) if n + 1 == ROUNDS => (
-                "The Final".into(),
-                "Which of These Is Best?",
-                "These three won their rounds. Which one follows the dot best?",
-                "Next",
-            ),
-            Some(n) => (
-                format!("Round {} of {}", n + 1, ROUNDS),
-                "Which Sound Follows the Dot Best?",
-                "It should go all the way around you, level with your ears. Listen to each one as \
-                 long as you like.",
-                "Next",
-            ),
-        };
-        self.header.set_subtitle(&subtitle);
-        self.title.set_label(title);
-        self.text.set_label(text);
-        self.next.set_label(next);
+        let words = words(step, steps.only_height(), self.surround);
+        self.header.set_subtitle(&words.subtitle);
+        self.title.set_label(words.title);
+        self.text.set_label(words.text);
+        self.next.set_label(words.next);
         self.next.set_sensitive(round.is_none());
-        self.back.set_visible(started);
-        self.picture.set_visible(round.is_some());
+        self.back.set_visible(!matches!(step, Step::Welcome));
+        self.picture
+            .set_visible(round.is_some() || height.is_some());
+        self.height_box.set_visible(height.is_some());
         self.sounds.set_visible(round.is_some());
         self.same.set_visible(round.is_some());
+    }
+}
+
+struct Words {
+    subtitle: String,
+    title: &'static str,
+    text: &'static str,
+    next: &'static str,
+}
+
+fn words(step: &Step, only_height: bool, surround: bool) -> Words {
+    let round = match step {
+        Step::Compare(knockout) => knockout.round(),
+        _ => None,
+    };
+    let (title, text, next) = match step {
+        Step::Welcome if only_height => (
+            "Too High or Too Low?",
+            "You’ll hear a sound go around you, and move a slider until it is level with your \
+             ears.\n\nPut your headphones on, pause anything else that plays, and turn your volume \
+             down a little to begin with. The sound starts right away.",
+            "Start",
+        ),
+        Step::Welcome => (
+            "Find the Head That Suits You",
+            "Everyone’s ears shape sound a little differently. You’ll hear a sound go around you \
+             in three versions at a time, and pick the best one.\n\nPut your headphones on, pause \
+             anything else that plays, and turn your volume down a little to begin with.",
+            "Start",
+        ),
+        Step::Compare(_) if round == Some(ROUNDS - 1) => (
+            "Which of These Is Best?",
+            "These three won their rounds. Which one follows the dot best?",
+            "Next",
+        ),
+        Step::Compare(_) => (
+            "Which Sound Follows the Dot Best?",
+            "It should go all the way around you, level with your ears. Listen to each one as \
+             long as you like.",
+            "Next",
+        ),
+        Step::Height(_) => (
+            "Is It Level With Your Ears?",
+            "If the sound seems to pass above you, move the slider down. If it passes below, move \
+             it up.",
+            if only_height { "Save" } else { "Next" },
+        ),
+        Step::Ready(_) => (
+            "Your Head Is Ready",
+            if surround {
+                "Surround will use it from now on. You’ll find it as “My Head” in the list of heads."
+            } else {
+                "Surround will use it when you turn it on. You’ll find it as “My Head” in the list \
+                 of heads."
+            },
+            "Save",
+        ),
+    };
+    let subtitle = match round {
+        Some(n) if n + 1 == ROUNDS => "The Final".into(),
+        Some(n) => format!("Round {} of {}", n + 1, ROUNDS),
+        None => String::new(),
+    };
+    Words {
+        subtitle,
+        title,
+        text,
+        next,
     }
 }
 

@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::Command;
 
 use anyhow::{bail, Context, Result};
-use impulse_core::heads::HEADS;
+use impulse_core::heads::Fit;
 use impulse_linux::audition::Audition;
 use relm4::gtk::glib::random_int_range;
 
@@ -21,10 +21,7 @@ fn main() -> Result<()> {
     let [one, two] = &names[..] else {
         bail!("Give two heads, such as hutubs_pp62 hutubs_pp32");
     };
-    let find = |id: &String| {
-        let at = HEADS.iter().position(|h| h.id == id);
-        at.with_context(|| format!("There is no head called {id}"))
-    };
+    let find = |id: &String| Fit::find(id).with_context(|| format!("There is no head called {id}"));
     let heads = [find(one)?, find(two)?];
 
     println!("Which one sounds LOWER, closer to the height of your ears?\n");
@@ -52,7 +49,7 @@ fn main() -> Result<()> {
 }
 
 /// Which head was the lower one in each round: the first (0) or the second (1).
-fn play(heads: [usize; 2]) -> Result<Vec<usize>> {
+fn play(heads: [Fit; 2]) -> Result<Vec<usize>> {
     let audition = Audition::start(|| eprintln!("\r\nThe sound stopped."))?;
     let mut lower = Vec::new();
     while lower.len() < ROUNDS {
