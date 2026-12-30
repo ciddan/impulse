@@ -72,13 +72,15 @@ Stack: Tauri v2 (Rust) + SvelteKit (Svelte 5, static adapter, SPA mode) + TypeSc
 
 | Area | Where |
 | --- | --- |
-| Audio endpoint enumeration (WASAPI) | `src-tauri/src/devices.rs` |
-| Equalizer APO detection & config generation | `src-tauri/src/eapo.rs` |
-| Equalizer APO's own `config.txt` | `src-tauri/src/config_txt.rs` |
+| Audio endpoint enumeration (WASAPI) | `crates/impulse-windows/src/devices.rs` |
+| Equalizer APO detection & its files | `crates/impulse-windows/src/eapo.rs` |
+| The config Impulse writes for Equalizer APO | `crates/impulse-windows/src/managed_config.rs` |
+| Equalizer APO's own `config.txt` | `crates/impulse-windows/src/config_txt.rs` |
 | AutoEq index & profile downloads | `crates/impulse-core/src/autoeq.rs` |
 | Persisted state (`%APPDATA%`) | `crates/impulse-core/src/state.rs` |
 | IR analysis & response curves | `crates/impulse-core/src/curves.rs` |
-| Commands, tray, updater | `src-tauri/src/lib.rs` |
+| Settings, and everything the Windows app can do | `crates/impulse-windows/src/engine.rs` |
+| Window, tray, updater | `src-tauri/src/lib.rs` |
 | Linux app | `crates/impulse-linux` |
 | UI | `src/routes/+page.svelte`, `src/lib/Curve.svelte`, `src/lib/api.ts` |
 | Installer hook (Equalizer APO bootstrap) | `src-tauri/windows/hooks.nsh` |
@@ -91,7 +93,7 @@ Stack: Tauri v2 (Rust) + SvelteKit (Svelte 5, static adapter, SPA mode) + TypeSc
 1. Add the repo secret `TAURI_SIGNING_PRIVATE_KEY` (contents of the private key generated with
    `pnpm tauri signer generate`; the public key lives in `tauri.conf.json`).
 2. Bump the version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`,
-   both `crates/*/Cargo.toml` and `package.json` (keep them aligned), commit, and push
+   all `crates/*/Cargo.toml` and `package.json` (keep them aligned), commit, and push
    a `v*` tag.
 3. The workflow builds the NSIS installer, signs the updater artifact, and publishes a GitHub
    Release with `latest.json`. Running apps pick the update up on next launch. The Linux

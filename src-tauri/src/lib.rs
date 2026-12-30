@@ -1,25 +1,12 @@
-mod config_txt;
-mod devices;
-mod eapo;
-
-use std::fs;
-use std::path::PathBuf;
-use std::sync::Mutex;
-
 use serde::Serialize;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as _;
 
 use impulse_core::autoeq;
-use impulse_core::curves::{self, CurveData};
-use impulse_core::profiles::{self, CURVES_FILE, CUSTOM_SOURCE};
-use impulse_core::state::{self, AppState, AssignedProfile};
-
-struct Shared {
-    state: Mutex<AppState>,
-}
+use impulse_core::curves::CurveData;
+use impulse_windows::{eapo, engine, Engine};
 
 struct TrayHandles {
     toggle: CheckMenuItem<tauri::Wry>,
@@ -28,25 +15,11 @@ struct TrayHandles {
 /// Whether the Mica backdrop rendered (false = frontend paints solid).
 struct BackdropState(bool);
 
-#[derive(Serialize)]
-struct DeviceView {
-    #[serde(flatten)]
-    device: devices::AudioDevice,
-    apo_enabled: bool,
-    assignment: Option<AssignedProfile>,
-}
-
+/// What the page shows.
 #[derive(Serialize)]
 struct AppStatus {
-    eapo: eapo::EapoStatus,
-    /// The user chose to keep the other EQ in Equalizer APO as it is now.
-    other_eq_kept: bool,
-    devices: Vec<DeviceView>,
-    /// Assignments for devices that are not currently connected.
-    offline_assignments: Vec<OfflineAssignment>,
-    master_enabled: bool,
-    headroom_db: f32,
-    compensate_shelf: bool,
+    #[serde(flatten)]
+    status: engine::Status,
     autostart: bool,
     mica: bool,
     /// System accent colors as "#RRGGBB": (base, light variant, dark variant).
@@ -73,140 +46,19 @@ fn system_accent() -> (Option<String>, Option<String>, Option<String>) {
     )
 }
 
-#[derive(Serialize)]
-struct OfflineAssignment {
-    device_guid: String,
-    device_name: String,
-    assignment: AssignedProfile,
-}
-
 type CmdResult<T> = Result<T, String>;
 
 fn err_str(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path().app_data_dir().map_err(err_str)
-}
-
-/// Rebuild the managed EAPO config from current state + live device rates.
-fn regenerate(app: &AppHandle) -> Result<(), String> {
-    let eapo_status = eapo::detect();
-    let Some(config_dir) = eapo_status.config_dir.as_deref() else {
-        return Ok(()); // Nothing to write without an EAPO install.
-    };
-
-    let shared = app.state::<Shared>();
-    let st = shared.state.lock().unwrap().clone();
-    let devices = devices::list_render_devices().unwrap_or_default();
-
-    let mut sections = Vec::new();
-    for (guid, profile) in &st.assignments {
-        let live = devices.iter().find(|d| d.guid.eq_ignore_ascii_case(guid));
-        let key = profiles::sanitize_key(&profile.source, &profile.name);
-        let profile_dir = eapo::profiles_dir(config_dir).join(&key);
-
-        let ir_file = live.and_then(|d| profiles::ir_file(d.sample_rate));
-
-        // Convolution or nothing: without an IR matching the device's mix
-        // rate, the device gets no processing (the UI explains why).
-        let Some(ir_file) = ir_file else {
-            continue;
-        };
-        if !profile_dir.join(ir_file).is_file() {
-            continue;
-        }
-
-        let mut lines = Vec::new();
-        let preamp = st.pre_gain_db(profile);
-        if preamp < 0.0 {
-            lines.push(format!("Preamp: {:.1} dB", preamp));
-        }
-        lines.push(format!("Convolution: profiles\\{}\\{}", key, ir_file));
-        // Bass shelf goes after the convolver — EAPO applies filters in
-        // config order.
-        if profile.bass_gain_db.abs() >= 0.05 {
-            lines.push(format!(
-                "Filter 1: ON LS Fc {:.0} Hz Gain {:.1} dB",
-                profile.bass_fc, profile.bass_gain_db
-            ));
-        }
-
-        let device_label = live
-            .map(|d| d.name.clone())
-            .or_else(|| st.device_names.get(guid).cloned())
-            .unwrap_or_else(|| guid.clone());
-        // Two alternatives (EAPO ORs on ';'): the endpoint GUID, plus the
-        // device name reduced to bare words ("Speakers (Schiit USB Multibit)"
-        // -> "speakers schiit usb multibit") since EAPO's device string has
-        // no punctuation and patterns match per-word as substrings.
-        let bare_guid = guid.trim_matches(|c| c == '{' || c == '}').to_lowercase();
-        let name_words: String = device_label
-            .chars()
-            .map(|c| if c.is_alphanumeric() { c } else { ' ' })
-            .collect::<String>()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase();
-        let device_pattern = if name_words.is_empty() {
-            bare_guid
-        } else {
-            format!("{}; {}", bare_guid, name_words)
-        };
-        sections.push(eapo::DeviceSection {
-            device_pattern,
-            comment: format!("{} -> {} ({})", device_label, profile.name, profile.source),
-            lines,
-        });
-    }
-
-    eapo::write_managed_config(config_dir, st.master_enabled, &sections).map_err(err_str)?;
-    Ok(())
-}
-
-fn build_status(app: &AppHandle) -> Result<AppStatus, String> {
-    let eapo_status = eapo::detect();
-    let shared = app.state::<Shared>();
-    let st = shared.state.lock().unwrap().clone();
-    let devs = devices::list_render_devices().map_err(err_str)?;
-
-    let device_views: Vec<DeviceView> = devs
-        .iter()
-        .map(|d| DeviceView {
-            apo_enabled: eapo_status.installed && eapo::device_enabled(&d.guid),
-            assignment: st.profile(&d.guid).cloned(),
-            device: d.clone(),
-        })
-        .collect();
-
-    let offline_assignments = st
-        .assignments
-        .iter()
-        .filter(|(g, _)| !devs.iter().any(|d| d.guid.eq_ignore_ascii_case(g)))
-        .map(|(g, p)| OfflineAssignment {
-            device_guid: g.clone(),
-            device_name: st.device_names.get(g).cloned().unwrap_or_else(|| g.clone()),
-            assignment: p.clone(),
-        })
-        .collect();
-
-    let autostart = app.autolaunch().is_enabled().unwrap_or(false);
+/// Add what only the window needs to a status from the engine.
+fn view(app: &AppHandle, status: anyhow::Result<engine::Status>) -> CmdResult<AppStatus> {
+    let status = status.map_err(err_str)?;
     let (accent, accent_light, accent_dark) = system_accent();
-
     Ok(AppStatus {
-        other_eq_kept: eapo_status
-            .other_eq
-            .as_ref()
-            .is_some_and(|eq| eq.lines == st.kept_other_eq),
-        eapo: eapo_status,
-        devices: device_views,
-        offline_assignments,
-        master_enabled: st.master_enabled,
-        headroom_db: st.headroom_db,
-        compensate_shelf: st.compensate_shelf,
-        autostart,
+        status,
+        autostart: app.autolaunch().is_enabled().unwrap_or(false),
         mica: app
             .try_state::<BackdropState>()
             .map(|s| s.0)
@@ -224,21 +76,22 @@ fn sync_tray(app: &AppHandle, enabled: bool) {
 }
 
 #[tauri::command]
-fn get_status(app: AppHandle) -> CmdResult<AppStatus> {
+fn get_status(app: AppHandle, engine: State<Engine>) -> CmdResult<AppStatus> {
     // Opportunistically resync the managed config (device rates change, etc.).
-    let _ = regenerate(&app);
-    build_status(&app)
+    let _ = engine.regenerate();
+    view(&app, engine.status())
 }
 
 #[tauri::command]
-async fn get_index(app: AppHandle, force: bool) -> CmdResult<autoeq::IndexCache> {
-    let dir = app_data_dir(&app)?;
-    autoeq::get_index(&dir, force).await.map_err(err_str)
+async fn get_index(engine: State<'_, Engine>, force: bool) -> CmdResult<autoeq::IndexCache> {
+    engine.index(force).await.map_err(err_str)
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // They are what the page sends.
 async fn apply_profile(
     app: AppHandle,
+    engine: State<'_, Engine>,
     device_guid: String,
     device_name: String,
     source: String,
@@ -246,41 +99,10 @@ async fn apply_profile(
     name: String,
     has_ir: bool,
 ) -> CmdResult<AppStatus> {
-    let eapo_status = eapo::detect();
-    let config_dir = eapo_status
-        .config_dir
-        .clone()
-        .ok_or("Equalizer APO is not installed")?;
-
-    // Download outside any lock.
-    let files = autoeq::download_profile(&source, &form, &name)
-        .await
-        .map_err(err_str)?;
-
-    let key = profiles::sanitize_key(&source, &name);
-    let mut to_write: Vec<(String, Vec<u8>)> = files.irs.iter().cloned().collect();
-    to_write.extend(files.extras.iter().cloned());
-    eapo::install_profile_files(&config_dir, &key, &to_write).map_err(err_str)?;
-    eapo::ensure_include(&config_dir).map_err(err_str)?;
-
-    {
-        let shared = app.state::<Shared>();
-        let mut st = shared.state.lock().unwrap();
-        st.assign(
-            device_guid,
-            device_name,
-            source,
-            form,
-            name,
-            // Kept for state-file compatibility; download_profile fails
-            // without IRs, so an assignment always has them.
-            has_ir || !files.irs.is_empty(),
-        );
-        state::save(&app_data_dir(&app)?, &st).map_err(err_str)?;
-    }
-
-    regenerate(&app)?;
-    build_status(&app)
+    let status = engine
+        .apply_profile(device_guid, device_name, source, form, name, has_ir)
+        .await;
+    view(&app, status)
 }
 
 /// Pick a WAV impulse response and assign it to a device. Returns None when
@@ -288,22 +110,13 @@ async fn apply_profile(
 #[tauri::command]
 async fn apply_custom_ir(
     app: AppHandle,
+    engine: State<'_, Engine>,
     device_guid: String,
     device_name: String,
 ) -> CmdResult<Option<AppStatus>> {
     use tauri_plugin_dialog::DialogExt;
 
-    let eapo_status = eapo::detect();
-    let config_dir = eapo_status
-        .config_dir
-        .ok_or("Equalizer APO is not installed")?;
-    let device_rate = devices::list_render_devices()
-        .map_err(err_str)?
-        .into_iter()
-        .find(|d| d.guid.eq_ignore_ascii_case(&device_guid))
-        .map(|d| d.sample_rate)
-        .ok_or("Output device not found")?;
-
+    engine.check_custom_ir(&device_guid).map_err(err_str)?;
     let dialog = app
         .dialog()
         .file()
@@ -316,191 +129,57 @@ async fn apply_custom_ir(
         return Ok(None);
     };
     let path = file.into_path().map_err(err_str)?;
-
-    let ir_rate = hound::WavReader::open(&path)
-        .map_err(|e| format!("Could not read WAV: {}", e))?
-        .spec()
-        .sample_rate;
-    if ir_rate != 44100 && ir_rate != 48000 {
-        return Err(format!(
-            "This IR is {} Hz — Equalizer APO's convolver needs 44100 or 48000 Hz",
-            ir_rate
-        ));
-    }
-    if ir_rate != device_rate {
-        return Err(format!(
-            "This IR is {} Hz but \"{}\" mixes at {} Hz. Set the device to {} Hz in Windows \
-             sound settings, or use an IR at the device's rate.",
-            ir_rate, device_name, device_rate, ir_rate
-        ));
-    }
-
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("impulse")
-        .to_string();
-    let bytes = fs::read(&path).map_err(err_str)?;
-    let key = profiles::sanitize_key(CUSTOM_SOURCE, &stem);
-    let ir_name = format!("minphase_{}.wav", ir_rate);
-    eapo::install_profile_files(&config_dir, &key, &[(ir_name, bytes)]).map_err(err_str)?;
-    eapo::ensure_include(&config_dir).map_err(err_str)?;
-
-    {
-        let shared = app.state::<Shared>();
-        let mut st = shared.state.lock().unwrap();
-        st.assign(
-            device_guid,
-            device_name,
-            CUSTOM_SOURCE.into(),
-            CUSTOM_SOURCE.into(),
-            stem,
-            true,
-        );
-        state::save(&app_data_dir(&app)?, &st).map_err(err_str)?;
-    }
-
-    regenerate(&app)?;
-    build_status(&app).map(Some)
+    view(
+        &app,
+        engine.apply_custom_ir(device_guid, device_name, &path),
+    )
+    .map(Some)
 }
 
 #[tauri::command]
-fn clear_profile(app: AppHandle, device_guid: String) -> CmdResult<AppStatus> {
-    {
-        let shared = app.state::<Shared>();
-        let mut st = shared.state.lock().unwrap();
-        st.clear(&device_guid);
-        state::save(&app_data_dir(&app)?, &st).map_err(err_str)?;
-    }
-    regenerate(&app)?;
-    build_status(&app)
+fn clear_profile(
+    app: AppHandle,
+    engine: State<Engine>,
+    device_guid: String,
+) -> CmdResult<AppStatus> {
+    view(&app, engine.clear_profile(&device_guid))
 }
 
 #[tauri::command]
-fn set_master(app: AppHandle, enabled: bool) -> CmdResult<AppStatus> {
-    {
-        let shared = app.state::<Shared>();
-        let mut st = shared.state.lock().unwrap();
-        st.master_enabled = enabled;
-        state::save(&app_data_dir(&app)?, &st).map_err(err_str)?;
-    }
-    regenerate(&app)?;
-    sync_tray(&app, enabled);
-    build_status(&app)
+fn set_master(app: AppHandle, engine: State<Engine>, enabled: bool) -> CmdResult<AppStatus> {
+    let status = engine.set_master(enabled);
+    sync_tray(&app, engine.master_enabled());
+    view(&app, status)
 }
 
-/// Curves for the assigned profile: the realized correction (measured from
-/// the actual convolver IR when in convolution mode), plus raw/smoothed
-/// measurement and target from AutoEq's CSV (downloaded on demand).
 #[tauri::command]
-async fn get_curve(app: AppHandle, device_guid: String) -> CmdResult<CurveData> {
-    let eapo_status = eapo::detect();
-    let config_dir = eapo_status
-        .config_dir
-        .ok_or("Equalizer APO is not installed")?;
-    let (key, source, form, name) = {
-        let shared = app.state::<Shared>();
-        let st = shared.state.lock().unwrap();
-        let profile = st
-            .profile(&device_guid)
-            .ok_or("No profile assigned to this device")?;
-        (
-            profiles::sanitize_key(&profile.source, &profile.name),
-            profile.source.clone(),
-            profile.form.clone(),
-            profile.name.clone(),
-        )
-    };
-    let profile_dir = eapo::profiles_dir(&config_dir).join(&key);
-
-    let csv_path = profile_dir.join(CURVES_FILE);
-    if !csv_path.is_file() && source != CUSTOM_SOURCE {
-        // Profile predates CSV support (or download failed at apply time).
-        if let Ok(bytes) = autoeq::download_curves_csv(&source, &form, &name).await {
-            let _ = fs::write(&csv_path, bytes);
-        }
-    }
-
-    let mut data = fs::read_to_string(&csv_path)
-        .map(|c| curves::parse_curves_csv(&c))
-        .unwrap_or_default();
-
-    // Realized correction: measured from the actual convolver IR. The CSV's
-    // idealized equalization column is only used to level-align the measured
-    // curve, never displayed itself.
-    let csv_eq = std::mem::take(&mut data.eq);
-    data.eq_source = "none".into();
-    let rate = devices::list_render_devices()
-        .ok()
-        .and_then(|ds| {
-            ds.into_iter()
-                .find(|d| d.guid.eq_ignore_ascii_case(&device_guid))
-        })
-        .map(|d| d.sample_rate);
-    let ir = rate.and_then(|r| profiles::ir_file(r).map(|name| (name, r)));
-    if let Some((name, fs_rate)) = ir {
-        let p = profile_dir.join(name);
-        if p.is_file() {
-            let measured = tauri::async_runtime::spawn_blocking(move || {
-                curves::compute_ir_response(&p, fs_rate)
-            })
-            .await
-            .map_err(err_str)?;
-            match measured {
-                Ok((points, peak)) => data.set_measured_eq(&csv_eq, points, peak),
-                Err(e) => eprintln!("IR analysis failed: {}", e),
-            }
-        }
-    }
-    // eq may legitimately be empty (no IR at this device's mix rate); the
-    // chart still shows the measurement curves from the CSV.
-    if data.eq.is_empty() && data.raw.is_empty() {
-        return Err("No curve data found for this profile".into());
-    }
-    Ok(data)
+async fn get_curve(engine: State<'_, Engine>, device_guid: String) -> CmdResult<CurveData> {
+    engine.curve(&device_guid).await.map_err(err_str)
 }
 
 #[tauri::command]
 fn set_bass_shelf(
     app: AppHandle,
+    engine: State<Engine>,
     device_guid: String,
     gain_db: f32,
     fc: f32,
 ) -> CmdResult<AppStatus> {
-    {
-        let shared = app.state::<Shared>();
-        let mut st = shared.state.lock().unwrap();
-        if !st.set_bass_shelf(&device_guid, gain_db, fc) {
-            return Err("No profile assigned to this device".into());
-        }
-        state::save(&app_data_dir(&app)?, &st).map_err(err_str)?;
-    }
-    regenerate(&app)?;
-    build_status(&app)
+    view(&app, engine.set_bass_shelf(&device_guid, gain_db, fc))
 }
 
 #[tauri::command]
-fn set_headroom(app: AppHandle, db: f32) -> CmdResult<AppStatus> {
-    {
-        let shared = app.state::<Shared>();
-        let mut st = shared.state.lock().unwrap();
-        st.set_headroom(db);
-        state::save(&app_data_dir(&app)?, &st).map_err(err_str)?;
-    }
-    regenerate(&app)?;
-    build_status(&app)
+fn set_headroom(app: AppHandle, engine: State<Engine>, db: f32) -> CmdResult<AppStatus> {
+    view(&app, engine.set_headroom(db))
 }
 
 #[tauri::command]
-fn set_compensate_shelf(app: AppHandle, enabled: bool) -> CmdResult<AppStatus> {
-    {
-        let shared = app.state::<Shared>();
-        let mut st = shared.state.lock().unwrap();
-        st.compensate_shelf = enabled;
-        state::save(&app_data_dir(&app)?, &st).map_err(err_str)?;
-    }
-    regenerate(&app)?;
-    build_status(&app)
+fn set_compensate_shelf(
+    app: AppHandle,
+    engine: State<Engine>,
+    enabled: bool,
+) -> CmdResult<AppStatus> {
+    view(&app, engine.set_compensate_shelf(enabled))
 }
 
 #[tauri::command]
@@ -515,56 +194,31 @@ fn set_autostart(app: AppHandle, enabled: bool) -> CmdResult<bool> {
 }
 
 #[tauri::command]
-fn setup_eapo_include(app: AppHandle) -> CmdResult<AppStatus> {
-    let eapo_status = eapo::detect();
-    let config_dir = eapo_status
-        .config_dir
-        .ok_or("Equalizer APO is not installed")?;
-    eapo::ensure_include(&config_dir).map_err(err_str)?;
-    regenerate(&app)?;
-    build_status(&app)
-}
-
-/// Remember that the user wants to keep the other EQ with these lines.
-fn save_kept_other_eq(app: &AppHandle, lines: Vec<String>) -> Result<(), String> {
-    let shared = app.state::<Shared>();
-    let mut st = shared.state.lock().unwrap();
-    st.kept_other_eq = lines;
-    state::save(&app_data_dir(app)?, &st).map_err(err_str)
+fn setup_eapo_include(app: AppHandle, engine: State<Engine>) -> CmdResult<AppStatus> {
+    view(&app, engine.setup_include())
 }
 
 #[tauri::command]
-fn keep_other_eq(app: AppHandle, lines: Vec<String>) -> CmdResult<AppStatus> {
-    save_kept_other_eq(&app, lines)?;
-    build_status(&app)
-}
-
-/// Turn off the other EQ in Equalizer APO. `lines` is what the user was shown,
-/// so that nothing else gets turned off.
-#[tauri::command]
-fn turn_off_other_eq(app: AppHandle, lines: Vec<String>) -> CmdResult<AppStatus> {
-    let eapo_status = eapo::detect();
-    let config_dir = eapo_status
-        .config_dir
-        .ok_or("Equalizer APO is not installed")?;
-    if eapo_status.other_eq.is_none_or(|eq| eq.lines != lines) {
-        return Err("Equalizer APO's setup has just changed, so nothing was turned off".into());
-    }
-    eapo::turn_off_other_eq(&config_dir).map_err(err_str)?;
-    save_kept_other_eq(&app, Vec::new())?;
-    build_status(&app)
+fn keep_other_eq(
+    app: AppHandle,
+    engine: State<Engine>,
+    lines: Vec<String>,
+) -> CmdResult<AppStatus> {
+    view(&app, engine.keep_other_eq(lines))
 }
 
 #[tauri::command]
-fn turn_on_other_eq(app: AppHandle) -> CmdResult<AppStatus> {
-    let config_dir = eapo::detect()
-        .config_dir
-        .ok_or("Equalizer APO is not installed")?;
-    eapo::turn_on_other_eq(&config_dir).map_err(err_str)?;
-    // Turning it on is a choice to keep it.
-    let lines = eapo::detect().other_eq.map(|eq| eq.lines);
-    save_kept_other_eq(&app, lines.unwrap_or_default())?;
-    build_status(&app)
+fn turn_off_other_eq(
+    app: AppHandle,
+    engine: State<Engine>,
+    lines: Vec<String>,
+) -> CmdResult<AppStatus> {
+    view(&app, engine.turn_off_other_eq(&lines))
+}
+
+#[tauri::command]
+fn turn_on_other_eq(app: AppHandle, engine: State<Engine>) -> CmdResult<AppStatus> {
+    view(&app, engine.turn_on_other_eq())
 }
 
 /// Whether Mica can actually render: needs Windows 11 (build 22000+) and the
@@ -608,63 +262,7 @@ fn apply_backdrop(app: &AppHandle) -> bool {
 
 #[tauri::command]
 fn open_configurator() -> CmdResult<()> {
-    let status = eapo::detect();
-    let install = PathBuf::from(status.install_dir.ok_or("Equalizer APO is not installed")?);
-    // EAPO 1.4+ ships "DeviceSelector.exe"; older versions "Configurator.exe".
-    let exe = ["DeviceSelector.exe", "Configurator.exe"]
-        .iter()
-        .map(|n| install.join(n))
-        .find(|p| p.is_file())
-        .ok_or_else(|| format!("Device Selector not found in {}", install.display()))?;
-    std::process::Command::new(exe).spawn().map_err(err_str)?;
-    Ok(())
-}
-
-async fn self_heal(app: AppHandle) {
-    let eapo_status = eapo::detect();
-    let Some(config_dir) = eapo_status.config_dir else {
-        return;
-    };
-    let assignments: Vec<AssignedProfile> = {
-        let shared = app.state::<Shared>();
-        let st = shared.state.lock().unwrap();
-        st.assignments.values().cloned().collect()
-    };
-    if assignments.is_empty() {
-        // Nothing to restore; don't touch the user's EAPO config.
-        let _ = regenerate(&app);
-        return;
-    }
-    for profile in assignments {
-        let key = profiles::sanitize_key(&profile.source, &profile.name);
-        let dir = eapo::profiles_dir(&config_dir).join(&key);
-        if profiles::has_ir(&dir) {
-            continue;
-        }
-        if profile.source == CUSTOM_SOURCE {
-            // User-supplied IRs cannot be re-downloaded.
-            eprintln!(
-                "self-heal: custom IR files for '{}' are missing and cannot be restored",
-                profile.name
-            );
-            continue;
-        }
-        match autoeq::download_profile(&profile.source, &profile.form, &profile.name).await {
-            Ok(files) => {
-                let mut to_write: Vec<(String, Vec<u8>)> = files.irs;
-                to_write.extend(files.extras);
-                if let Err(e) = eapo::install_profile_files(&config_dir, &key, &to_write) {
-                    eprintln!("self-heal: reinstall of {} failed: {}", key, e);
-                }
-            }
-            Err(e) => eprintln!("self-heal: redownload of {} failed: {}", key, e),
-        }
-    }
-    if let Err(e) = eapo::ensure_include(&config_dir) {
-        eprintln!("self-heal: ensure_include failed: {}", e);
-    }
-    let _ = regenerate(&app);
-    let _ = app.emit("status-changed", ());
+    eapo::open_device_selector().map_err(err_str)
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -676,12 +274,9 @@ fn show_main_window(app: &AppHandle) {
 }
 
 fn toggle_master_from_tray(app: &AppHandle) {
-    let enabled = {
-        let shared = app.state::<Shared>();
-        let st = shared.state.lock().unwrap();
-        st.master_enabled
-    };
-    let _ = set_master(app.clone(), !enabled);
+    let engine = app.state::<Engine>();
+    let enabled = !engine.master_enabled();
+    let _ = set_master(app.clone(), engine, enabled);
     let _ = app.emit("status-changed", ());
 }
 
@@ -703,12 +298,9 @@ pub fn run() {
             let mica = apply_backdrop(app.handle());
             app.manage(BackdropState(mica));
 
-            let data_dir = app.path().app_data_dir()?;
-            let initial = state::load(&data_dir);
-            let master_enabled = initial.master_enabled;
-            app.manage(Shared {
-                state: Mutex::new(initial),
-            });
+            let engine = Engine::open(app.path().app_data_dir()?);
+            let master_enabled = engine.master_enabled();
+            app.manage(engine);
 
             // Tray
             let open_item = MenuItem::with_id(app, "open", "Open Impulse", true, None::<&str>)?;
@@ -754,7 +346,8 @@ pub fn run() {
             // the managed config from persisted state.
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                self_heal(handle).await;
+                handle.state::<Engine>().self_heal().await;
+                let _ = handle.emit("status-changed", ());
             });
 
             Ok(())
