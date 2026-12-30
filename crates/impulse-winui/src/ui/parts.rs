@@ -144,6 +144,19 @@ pub fn signed_db(db: f32) -> String {
 pub fn slider_row(
     name: &str,
     shown: String,
+    range: (f32, f32),
+    step: f64,
+    value: f32,
+    changed: Callback<f64>,
+) -> View {
+    slider_row_after(80.0, name, shown, range, step, value, changed)
+}
+
+/// The same with more room for the name.
+pub fn slider_row_after(
+    width: f64,
+    name: &str,
+    shown: String,
     (min, max): (f32, f32),
     step: f64,
     value: f32,
@@ -158,7 +171,7 @@ pub fn slider_row(
     };
     Grid::new()
         .columns([
-            GridLength::Pixel(80.0 * text_scale()),
+            GridLength::Pixel(width * text_scale()),
             GridLength::Pixel(64.0 * text_scale()),
             GridLength::STAR,
         ])

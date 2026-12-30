@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use impulse_core::autoeq::{HeadphoneEntry, IndexCache};
 use impulse_core::curves::CurveData;
 use impulse_windows::engine::Status;
+use impulse_windows::surround::{self, Listen};
 use serde::{Deserialize, Serialize};
 
 use crate::updater::Offer;
@@ -62,6 +63,22 @@ pub enum Ask {
     },
     TurnOnOtherEq,
     OpenDeviceSelector,
+    Surround(bool),
+    /// Which device has the headphones.
+    SurroundHeadphones {
+        guid: String,
+    },
+    Listen(Listen),
+    Head(String),
+    Room(Option<String>),
+    /// Use a recording of the user's own, as a room or as a head.
+    OwnRecording {
+        file: PathBuf,
+        as_room: bool,
+    },
+    RoomAmount(f32),
+    RoomVoices(f32),
+    RoomBass(bool),
     InstallUpdate,
     /// The window has come to the front, after `News::Show`.
     Shown,
@@ -71,14 +88,19 @@ impl Ask {
     /// Whether this replaces an earlier one, as when a slider moves on.
     pub fn replaces(&self, earlier: &Ask) -> bool {
         match (self, earlier) {
-            (Ask::SetHeadroom(_), Ask::SetHeadroom(_)) => true,
+            (Ask::SetHeadroom(_), Ask::SetHeadroom(_))
+            | (Ask::RoomAmount(_), Ask::RoomAmount(_))
+            | (Ask::RoomVoices(_), Ask::RoomVoices(_)) => true,
             (Ask::SetBass { guid: a, .. }, Ask::SetBass { guid: b, .. }) => a == b,
             _ => false,
         }
     }
 
     pub fn is_slider(&self) -> bool {
-        matches!(self, Ask::SetHeadroom(_) | Ask::SetBass { .. })
+        matches!(
+            self,
+            Ask::SetHeadroom(_) | Ask::SetBass { .. } | Ask::RoomAmount(_) | Ask::RoomVoices(_)
+        )
     }
 }
 
@@ -88,6 +110,7 @@ pub enum News {
     /// Sent whenever something changed, and before each answer.
     Status {
         status: Box<Status>,
+        surround: Box<surround::View>,
         starts_with_windows: bool,
         update: Option<Offer>,
     },
@@ -176,6 +199,7 @@ mod tests {
         assert!(bass("a").replaces(&bass("a")));
         assert!(!bass("a").replaces(&bass("b")));
         assert!(!bass("a").replaces(&Ask::SetHeadroom(-2.0)));
+        assert!(!Ask::RoomAmount(0.5).replaces(&Ask::RoomVoices(0.5)));
         assert!(!Ask::SetEq(true).replaces(&Ask::SetEq(false)));
     }
 }

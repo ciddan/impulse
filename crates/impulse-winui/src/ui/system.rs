@@ -214,10 +214,23 @@ fn keep_above_until(
     place(HWND_NOTOPMOST);
 }
 
-/// Open a web page in the user's browser.
+/// Open a web page in the user's browser, or a page of Windows' settings.
 pub fn open_page(address: &str) {
-    let address = HSTRING::from(address);
-    unsafe { ShellExecuteW(None, w!("open"), &address, None, None, SW_SHOWNORMAL) };
+    let text = HSTRING::from(address);
+    unsafe {
+        // The old Control Panel's pages can't be opened by themselves.
+        match address.ends_with(".cpl") {
+            true => ShellExecuteW(
+                None,
+                w!("open"),
+                w!("control.exe"),
+                &text,
+                None,
+                SW_SHOWNORMAL,
+            ),
+            false => ShellExecuteW(None, w!("open"), &text, None, None, SW_SHOWNORMAL),
+        }
+    };
 }
 
 /// Let the user pick a WAV file. None if they changed their mind. This waits

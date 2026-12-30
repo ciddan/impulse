@@ -74,10 +74,10 @@ fn run(open: bool) -> Result<()> {
     }
     let updater = Updater::new(source, cache_dir.join("update"));
     let engine = match test_setting("IMPULSE_TEST_CONFIG_DIR") {
-        Some(config_dir) => Engine::open_with_config_dir(data_dir, config_dir),
-        None => Engine::open(data_dir),
+        Some(config_dir) => Engine::open_with_config_dir(data_dir.clone(), config_dir),
+        None => Engine::open(data_dir.clone()),
     };
-    tray::run(&id, Arc::new(engine), updater, open)
+    tray::run(&id, Arc::new(engine), updater, data_dir, open)
 }
 
 /// Debug builds can run next to the real Impulse, without changing the sound.

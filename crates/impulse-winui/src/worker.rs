@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -9,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use impulse_windows::device_watch::DeviceWatch;
+use impulse_windows::surround::Surround;
 use impulse_windows::{autostart, eapo, Engine};
 
 use crate::updater::Updater;
@@ -29,6 +31,8 @@ enum Job {
     Asked(Request),
     InstallUpdate,
     DevicesChanged,
+    /// Something else plays in surround.
+    PlayingChanged,
     Quit,
 }
 
@@ -44,11 +48,18 @@ impl Worker {
         engine: Arc<Engine>,
         window: Outbox,
         updater: Arc<Updater>,
+        data_dir: PathBuf,
         failed: impl Fn(String) + Send + Sync + 'static,
         quit: impl Fn() + Send + Sync + 'static,
     ) -> Self {
+        let (jobs, received) = mpsc::channel();
+        let playing_jobs = jobs.clone();
+        let surround = Surround::open(data_dir, move || {
+            let _ = playing_jobs.send(Job::PlayingChanged);
+        });
         let hands = Hands {
             engine,
+            surround: Arc::new(surround),
             window,
             updater: updater.clone(),
             failed: Arc::new(failed),
@@ -57,7 +68,6 @@ impl Worker {
         hands.repair();
         let teller = hands.clone();
         updater.watch(move || teller.log_status());
-        let (jobs, received) = mpsc::channel();
         let device_jobs = jobs.clone();
         let thread = thread::spawn(move || {
             let changed = move || {
@@ -104,6 +114,7 @@ trait Does {
     fn answer(&self, request: Request);
     fn update_devices(&self);
     fn install_update(&self);
+    fn tell(&self);
 }
 
 fn work(jobs: &Receiver<Job>, does: &impl Does) {
@@ -149,6 +160,7 @@ fn work(jobs: &Receiver<Job>, does: &impl Does) {
             Ok(Job::SetEq(on)) => does.set_eq(on),
             Ok(Job::Asked(request)) => does.answer(request),
             Ok(Job::InstallUpdate) => does.install_update(),
+            Ok(Job::PlayingChanged) => does.tell(),
             Ok(Job::DevicesChanged) => {}
             Err(RecvTimeoutError::Timeout) => {
                 if looks.front().is_some_and(|at| now >= *at) {
@@ -164,6 +176,7 @@ fn work(jobs: &Receiver<Job>, does: &impl Does) {
 #[derive(Clone)]
 struct Hands {
     engine: Arc<Engine>,
+    surround: Arc<Surround>,
     window: Outbox,
     updater: Arc<Updater>,
     failed: Arc<dyn Fn(String) + Send + Sync>,
@@ -183,6 +196,7 @@ impl Does for Hands {
         if let Err(e) = self.engine.regenerate() {
             eprintln!("update after a device change: {e:#}");
         }
+        self.surround.update();
         self.log_status();
     }
 
@@ -200,13 +214,22 @@ impl Does for Hands {
         let hands = self.clone();
         let Request { id, ask } = request;
         // These can take as long as a download, and nothing has to wait for it.
-        if let Ask::Headphones { .. } | Ask::Curve { .. } | Ask::Apply { .. } | Ask::InstallUpdate =
-            ask
+        if let Ask::Headphones { .. }
+        | Ask::Curve { .. }
+        | Ask::Apply { .. }
+        | Ask::Surround(_)
+        | Ask::Head(_)
+        | Ask::Room(_)
+        | Ask::InstallUpdate = ask
         {
             thread::spawn(move || hands.finish(id, wait_for(hands.slow(ask))));
         } else {
-            self.finish(id, quick(&self.engine, ask));
+            self.finish(id, quick(&self.engine, &self.surround, ask));
         }
+    }
+
+    fn tell(&self) {
+        self.log_status();
     }
 }
 
@@ -215,6 +238,15 @@ impl Hands {
     /// download profiles, so it doesn't hold up anything else.
     fn repair(&self) {
         let hands = self.clone();
+        // On its own, as it can't wait for headphone profiles.
+        let surround = self.clone();
+        thread::spawn(move || {
+            surround.surround.update();
+            if let Err(e) = wait_for(surround.surround.fetch()) {
+                eprintln!("get what surround needs: {e:#}");
+            }
+            surround.log_status();
+        });
         thread::spawn(move || {
             let repaired = wait_for(async {
                 hands.engine.self_heal().await;
@@ -249,6 +281,7 @@ impl Hands {
         if self.window.is_open() {
             self.window.send(News::Status {
                 status: Box::new(self.engine.status()?),
+                surround: Box::new(self.surround.view()?),
                 starts_with_windows: autostart::is_enabled(),
                 update: self.updater.offer(),
             });
@@ -291,6 +324,16 @@ impl Hands {
                     .apply_profile(guid, device, h.source, h.form, h.name, h.has_ir)
                     .await?;
             }
+            Ask::Surround(on) => {
+                let status = self.engine.status()?;
+                let has_profile = |guid: &str| {
+                    let mut devices = status.devices.iter();
+                    devices.any(|d| d.device.guid == guid && d.assignment.is_some())
+                };
+                self.surround.set_enabled(on, has_profile).await?;
+            }
+            Ask::Head(head) => self.surround.set_head(head).await?,
+            Ask::Room(room) => self.surround.set_room(room).await?,
             Ask::InstallUpdate => self.install().await?,
             _ => {}
         }
@@ -305,7 +348,7 @@ pub fn wait_for<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
         .block_on(work)
 }
 
-fn quick(engine: &Engine, ask: Ask) -> Result<()> {
+fn quick(engine: &Engine, surround: &Surround, ask: Ask) -> Result<()> {
     match ask {
         Ask::Status => {
             // It's also what's wrong when it doesn't work, so show the status
@@ -326,9 +369,18 @@ fn quick(engine: &Engine, ask: Ask) -> Result<()> {
         Ask::TurnOffOtherEq { lines } => drop(engine.turn_off_other_eq(&lines)?),
         Ask::TurnOnOtherEq => drop(engine.turn_on_other_eq()?),
         Ask::OpenDeviceSelector => eapo::open_device_selector()?,
+        Ask::SurroundHeadphones { guid } => surround.set_headphones(guid)?,
+        Ask::Listen(listen) => surround.set_listen(listen),
+        Ask::OwnRecording { file, as_room } => surround.use_own(&file, as_room)?,
+        Ask::RoomAmount(amount) => surround.set_amount(amount)?,
+        Ask::RoomVoices(voices) => surround.set_voices(voices)?,
+        Ask::RoomBass(on) => surround.set_room_bass(on)?,
         Ask::Headphones { .. }
         | Ask::Curve { .. }
         | Ask::Apply { .. }
+        | Ask::Surround(_)
+        | Ask::Head(_)
+        | Ask::Room(_)
         | Ask::InstallUpdate
         | Ask::Shown => {}
     }
@@ -357,6 +409,9 @@ mod tests {
         }
         fn install_update(&self) {
             self.0.borrow_mut().push("update".into());
+        }
+        fn tell(&self) {
+            self.0.borrow_mut().push("tell".into());
         }
     }
 

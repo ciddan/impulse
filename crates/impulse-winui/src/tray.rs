@@ -1,5 +1,6 @@
 //! The tray icon and its menu.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::sleep;
 use std::time::Duration;
@@ -93,7 +94,13 @@ pub fn open_in_running_copy(id: &str) {
 }
 
 /// Show the icon until the user quits. `open` opens the window too.
-pub fn run(id: &str, engine: Arc<Engine>, updater: Updater, open: bool) -> Result<()> {
+pub fn run(
+    id: &str,
+    engine: Arc<Engine>,
+    updater: Updater,
+    data_dir: PathBuf,
+    open: bool,
+) -> Result<()> {
     unsafe {
         // For a sharp icon and menu. It's only refused when it's already so.
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -147,6 +154,7 @@ pub fn run(id: &str, engine: Arc<Engine>, updater: Updater, open: bool) -> Resul
                 engine.clone(),
                 outbox.clone(),
                 updater.clone(),
+                data_dir,
                 failed,
                 quit,
             ),

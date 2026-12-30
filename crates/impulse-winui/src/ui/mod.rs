@@ -4,6 +4,7 @@
 mod chart;
 mod parts;
 mod search;
+mod surround;
 mod system;
 
 use std::io::{BufRead, Write};
@@ -16,6 +17,7 @@ use impulse_core::profiles::CUSTOM_SOURCE;
 use impulse_core::state::AssignedProfile;
 use impulse_windows::config_txt::OtherEq;
 use impulse_windows::engine::{DeviceView, Status};
+use impulse_windows::surround::View as SurroundView;
 use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows_canvas::{canvas_invalidated, Invalidator};
 use windows_reactor::*;
@@ -53,6 +55,9 @@ pub struct Main {
     window: isize,
     /// None until the tray process has told.
     status: Option<Box<Status>>,
+    surround: Option<Box<SurroundView>>,
+    /// Which page is shown.
+    on_surround: bool,
     starts_with_windows: bool,
     update: Option<Offer>,
     /// The user's choice of device. The default one until then.
@@ -98,6 +103,9 @@ pub enum Line {
 }
 
 pub enum Message {
+    /// Show the Surround page, or the one for headphones.
+    SurroundPage(bool),
+    Surround(surround::Change),
     News(News),
     Window(isize),
     Dark(bool),
@@ -236,8 +244,13 @@ impl Main {
         }
         self.status = Some(status);
         if self.guid.is_none() {
-            // Stay with it, also when another one becomes the default.
-            self.guid = self.device().map(|d| d.device.guid.clone());
+            // Stay with it, also when another one becomes the default. With
+            // surround on, what programs play on isn't where they are heard.
+            let headphones = self.surround.as_ref().and_then(|surround| {
+                let guid = surround.settings.headphones.clone();
+                guid.filter(|_| surround.cable_is_default)
+            });
+            self.guid = headphones.or_else(|| self.device().map(|d| d.device.guid.clone()));
         }
         self.update_curve();
     }
@@ -246,11 +259,13 @@ impl Main {
         match news {
             News::Status {
                 status,
+                surround,
                 starts_with_windows,
                 update,
             } => {
                 self.starts_with_windows = starts_with_windows;
                 self.update = update;
+                self.set_surround(surround);
                 self.set_status(status);
             }
             News::Headphones(index) => {
@@ -353,6 +368,8 @@ impl Component for Main {
             next_id: 0,
             window: 0,
             status: None,
+            surround: None,
+            on_surround: false,
             starts_with_windows: false,
             update: None,
             guid: None,
@@ -394,6 +411,8 @@ impl Component for Main {
                 system::bring_to_front(window);
             }
             Message::Dark(dark) => self.dark = dark,
+            Message::SurroundPage(on) => self.on_surround = on,
+            Message::Surround(change) => self.change_surround(change, context),
             Message::Select(index) => {
                 let chosen = index.and_then(|i| self.status.as_ref()?.devices.get(i));
                 if let Some(device) = chosen {
@@ -540,8 +559,12 @@ impl Component for Main {
         );
 
         let mut cards: Vec<View> = Vec::new();
-        if let Some(status) = &self.status {
+        if self.status.is_some() {
             cards.extend(self.update_banner(context));
+        }
+        if self.on_surround && self.surround.is_some() {
+            cards.extend(self.surround_cards(context));
+        } else if let Some(status) = &self.status {
             cards.extend(self.setup_banner(status, context));
             cards.push(self.eq_card(status, context));
             cards.push(self.device_card(status, context));
@@ -566,8 +589,9 @@ impl Component for Main {
                     "../../../../src-tauri/icons/32x32.png"
                 ))))
                 .into(),
+            self.pages(context),
             ScrollView::new()
-                .grid_row(2)
+                .grid_row(3)
                 .content(
                     StackPanel::new()
                         .spacing(4.0)
@@ -586,9 +610,14 @@ impl Component for Main {
                 .is_open(true)
                 .on_closed(context.callback(|()| Message::CloseError));
             let margin = Thickness::new(24.0, 8.0, 24.0, 0.0);
-            content.push(Border::new().grid_row(1).margin(margin).content(bar).into());
+            content.push(Border::new().grid_row(2).margin(margin).content(bar).into());
         }
-        let grid = Grid::new().rows([GridLength::Auto, GridLength::Auto, GridLength::STAR]);
+        let grid = Grid::new().rows([
+            GridLength::Auto,
+            GridLength::Auto,
+            GridLength::Auto,
+            GridLength::STAR,
+        ]);
         let grid = match system::has_mica() {
             true => grid,
             false => grid.background(ThemeBrush::SolidBackground),
