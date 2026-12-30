@@ -120,6 +120,9 @@ pub struct Settings {
     /// Whether the sound is set up at login: see [`crate::login`].
     #[serde(default)]
     pub at_login: bool,
+    /// Closing the window leaves an icon in the tray: see [`crate::tray`].
+    #[serde(default)]
+    pub close_to_tray: bool,
     /// Never saved, so comparing can't be left on by accident.
     #[serde(skip)]
     pub listen: Listen,
@@ -144,6 +147,7 @@ impl Default for Settings {
             surround: false,
             space: Space::default(),
             at_login: false,
+            close_to_tray: false,
             listen: Listen::default(),
             // The limiter makes it unnecessary.
             headroom_db: 0.0,

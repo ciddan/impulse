@@ -17,11 +17,12 @@ use impulse_linux::settings::{
     config_home, data_dir, data_home, Headphones, Listen, Removed, Settings,
 };
 use impulse_linux::status::{Guard, Sound};
+use impulse_linux::tray::{self, TrayIcon};
 use impulse_linux::{guard, login, profiles, spaces, worker};
 
 use super::add::{self, Choice};
 use super::view::Widgets;
-use super::{guide, surround};
+use super::{ask, guide, surround};
 
 #[derive(Debug)]
 pub enum Msg {
@@ -29,6 +30,8 @@ pub enum Msg {
     PipeWireGone,
     /// The sound now is as these settings had it.
     Applied(Listen, Result<()>),
+    /// The sound now is as if there were no Impulse.
+    Stopped(Result<()>),
     Enable(bool),
     Use(usize),
     Remove(usize),
@@ -67,8 +70,15 @@ pub enum Msg {
     AddRecording(PathBuf, fn(Option<String>) -> Msg),
     /// Set up the sound at login, or not.
     AtLogin(bool),
+    CloseToTray(bool),
+    Tray(tray::Event),
     Say(&'static str),
+    /// Show the window, wherever it is.
+    Open,
     Close,
+    /// Turn everything off and leave, after asking.
+    Quit,
+    QuitNow,
 }
 
 pub enum Done {
@@ -92,14 +102,20 @@ impl std::fmt::Debug for Done {
 pub struct App {
     settings: Settings,
     data_dir: PathBuf,
-    /// Settings sent here are put into effect in the background.
-    engine: mpsc::Sender<Settings>,
+    /// Settings sent here are put into effect in the background. None stops
+    /// everything.
+    engine: mpsc::Sender<Option<Settings>>,
     monitor: Option<Monitor>,
     sound: Sound,
     /// Which headphones the chart is for, and its data once loaded.
     curves: Option<(String, Option<CurveData>)>,
     /// The window goes away once the sound is back to the settings.
     closing: bool,
+    /// Nothing may start the sound again.
+    quitting: bool,
+    tray: Option<TrayIcon>,
+    /// Whether the icon can be seen, once that is known.
+    in_tray: Option<bool>,
 }
 
 impl App {
@@ -111,7 +127,9 @@ impl App {
     }
 
     fn apply(&self) {
-        let _ = self.engine.send(self.settings.clone());
+        if !self.quitting {
+            let _ = self.engine.send(Some(self.settings.clone()));
+        }
     }
 
     /// Keep and use the settings as they are now.
@@ -160,6 +178,17 @@ impl App {
         });
     }
 
+    /// Have an icon in the tray, or not, as the settings say.
+    fn update_tray(&mut self, sender: &ComponentSender<Self>) {
+        self.in_tray = None;
+        self.tray = self.settings.close_to_tray.then(|| {
+            let s = sender.input_sender().clone();
+            TrayIcon::start(move |event| {
+                let _ = s.send(Msg::Tray(event));
+            })
+        });
+    }
+
     fn load_curves(&mut self, sender: &ComponentSender<Self>) {
         let Some(h) = self.sound.headphones(&self.settings).cloned() else {
             return;
@@ -202,25 +231,32 @@ impl Component for App {
             settings: Settings::default(),
             data_dir,
             engine: worker::latest(
-                move |settings: Settings| (settings.listen, engine.apply(&settings)),
-                move |(listen, result)| results.send(Msg::Applied(listen, result)).is_ok(),
+                move |settings: Option<Settings>| match settings {
+                    Some(settings) => Msg::Applied(settings.listen, engine.apply(&settings)),
+                    None => Msg::Stopped(engine.stop_all()),
+                },
+                move |done| results.send(done).is_ok(),
             ),
             monitor: None,
             sound: Sound::default(),
             curves: None,
             closing: false,
+            quitting: false,
+            tray: None,
+            in_tray: None,
         };
         match loaded {
             Ok(settings) => {
                 model.settings = settings;
                 model.apply();
                 model.watch(&sender);
+                model.update_tray(&sender);
                 if model.settings.at_login {
                     // The app may have moved.
                     model.set_at_login(&sender, true);
                 }
                 if model.settings.surround && !guard::installed(&data_home(), &config_home()) {
-                    surround::ask_update(&root, sender.input_sender());
+                    ask::update(&root, sender.input_sender());
                 }
             }
             // Carrying on would replace the file, so stop here instead.
@@ -231,6 +267,20 @@ impl Component for App {
             s.emit(Msg::Close);
             gtk::glib::Propagation::Stop
         });
+        let s = sender.input_sender().clone();
+        let quit = gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("<Control>q"),
+            Some(gtk::CallbackAction::new(move |_, _| {
+                s.emit(Msg::Quit);
+                gtk::glib::Propagation::Stop
+            })),
+        );
+        let shortcuts = gtk::ShortcutController::new();
+        shortcuts.add_shortcut(quit);
+        root.add_controller(shortcuts);
+        // Starting Impulse again while its window is hidden.
+        let s = sender.input_sender().clone();
+        relm4::main_application().connect_activate(move |_| s.emit(Msg::Open));
         model.update_view(&mut widgets, sender);
         ComponentParts { model, widgets }
     }
@@ -266,15 +316,66 @@ impl Component for App {
                     widgets.say(&format!("{e:#}"));
                 }
             }
+            Msg::Stopped(result) => {
+                if let Err(e) = result {
+                    eprintln!("Couldn't stop the sound: {e:#}");
+                }
+                root.destroy();
+            }
+            Msg::Open => root.present(),
             Msg::Close => {
-                if self.settings.listen == Listen::Space {
-                    root.destroy();
-                } else {
-                    // Nobody could switch back with the window gone.
+                let hide = self.tray.is_some() && self.in_tray == Some(true);
+                // Nobody could switch back with the window gone.
+                let comparing = self.settings.listen != Listen::Space;
+                if comparing {
                     self.settings.listen = Listen::Space;
-                    self.closing = true;
+                    self.closing = !hide;
                     self.apply();
                 }
+                if hide {
+                    if let Some(dialog) = root.visible_dialog() {
+                        // It may be playing something.
+                        dialog.force_close();
+                    }
+                    root.set_visible(false);
+                } else if !comparing {
+                    root.destroy();
+                }
+            }
+            Msg::Quit => {
+                root.present();
+                let asking = |d: adw::Dialog| d.is::<adw::AlertDialog>();
+                // Without the monitor nobody knows what is going on, so ask.
+                let nothing_on = self.monitor.is_some() && self.settings.headphones.is_empty();
+                if nothing_on {
+                    sender.input(Msg::QuitNow);
+                } else if !root.visible_dialog().is_some_and(asking) {
+                    ask::quit(root, &self.settings, sender.input_sender());
+                }
+            }
+            Msg::QuitNow => {
+                self.quitting = true;
+                let _ = self.engine.send(None);
+            }
+            Msg::Tray(event) => {
+                let (token, then) = match event {
+                    tray::Event::Shown(shown) => {
+                        self.in_tray = Some(shown);
+                        self.update_view(widgets, sender);
+                        return;
+                    }
+                    tray::Event::Open(token) => (token, Msg::Open),
+                    tray::Event::Quit(token) => (token, Msg::Quit),
+                };
+                if let Some(token) = token {
+                    root.set_startup_id(&token);
+                }
+                sender.input(then);
+            }
+            Msg::CloseToTray(on) => {
+                self.settings.close_to_tray = on;
+                self.commit(widgets);
+                self.update_tray(&sender);
             }
             Msg::Enable(on) => {
                 self.settings.enabled = on;
@@ -300,7 +401,7 @@ impl Component for App {
                 let last = |h| self.settings.is_last_on_device(h);
                 if self.settings.surround && self.settings.headphones.get(i).is_some_and(last) {
                     let input = sender.input_sender();
-                    surround::ask_remove_last(root, input, move || Msg::RemoveNow(i));
+                    ask::remove_last(root, input, move || Msg::RemoveNow(i));
                 } else {
                     sender.input(Msg::RemoveNow(i));
                 }
@@ -369,7 +470,7 @@ impl Component for App {
                     let head = self.settings.space.head.clone();
                     self.fetch(widgets, &sender, head, Msg::SurroundOn);
                 } else {
-                    surround::ask_set_up(root, sender.input_sender());
+                    ask::set_up(root, sender.input_sender());
                 }
             }
             Msg::SurroundOn => {
@@ -559,7 +660,8 @@ impl Component for App {
 
     fn update_view(&self, widgets: &mut Self::Widgets, sender: ComponentSender<Self>) {
         let curves = self.curves.as_ref().and_then(|(_, data)| data.as_ref());
-        widgets.show(&self.settings, &self.sound, curves, sender.input_sender());
+        let input = sender.input_sender();
+        widgets.show(&self.settings, &self.sound, curves, self.in_tray, input);
     }
 
     fn shutdown(&mut self, _: &mut Self::Widgets, _: relm4::Sender<()>) {

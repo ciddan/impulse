@@ -36,6 +36,7 @@ pub struct Widgets {
     bass_fc: Slider,
     compensate: adw::SwitchRow,
     at_login: adw::SwitchRow,
+    close_to_tray: adw::SwitchRow,
     trim: Slider,
     headroom: Slider,
     limiter: adw::SwitchRow,
@@ -50,6 +51,13 @@ impl Widgets {
         let spinner = adw::Spinner::new();
         spinner.set_visible(false);
         header.pack_end(&spinner);
+        let quit = gtk::Button::builder()
+            .label("Quit")
+            .tooltip_text("Turn everything off and leave")
+            .build();
+        let s = input.clone();
+        quit.connect_clicked(move |_| s.emit(Msg::Quit));
+        header.pack_start(&quit);
         view.add_top_bar(&header);
 
         let page = gtk::Box::builder()
@@ -188,6 +196,7 @@ impl Widgets {
             Msg::Limiter,
         );
         let at_login = switch("Start at login", "", Msg::AtLogin);
+        let close_to_tray = switch("Close to tray", "", Msg::CloseToTray);
         let group = adw::PreferencesGroup::builder().title("Level").build();
         group.add(&trim.row);
         group.add(&headroom.row);
@@ -196,6 +205,7 @@ impl Widgets {
         details.append(&group);
         let group = adw::PreferencesGroup::new();
         group.add(&at_login);
+        group.add(&close_to_tray);
         details.append(&group);
         page.append(&details);
 
@@ -216,6 +226,7 @@ impl Widgets {
             bass_fc,
             compensate,
             at_login,
+            close_to_tray,
             trim,
             headroom,
             limiter,
@@ -224,12 +235,14 @@ impl Widgets {
     }
 
     /// Bring everything in line with the current state. `curves` are for the
-    /// headphones in use, once they are loaded.
+    /// headphones in use, once they are loaded. `tray` is whether the icon is in a
+    /// tray, once that is known.
     pub fn show(
         &mut self,
         settings: &Settings,
         sound: &Sound,
         curves: Option<&CurveData>,
+        tray: Option<bool>,
         input: &Sender<Msg>,
     ) {
         let current = sound.headphones(settings);
@@ -253,6 +266,13 @@ impl Widgets {
                 "With Surround on, you won't hear anything after logging in until you open Impulse"
             } else {
                 "Your headphones sound right as soon as you log in, without opening Impulse"
+            });
+        self.close_to_tray.set_active(settings.close_to_tray);
+        self.close_to_tray
+            .set_subtitle(if settings.close_to_tray && tray == Some(false) {
+                "Your desktop doesn't show a tray right now, so the window closes as usual. On GNOME, the AppIndicator extension adds one"
+            } else {
+                "Closing the window leaves an icon in the top bar or panel. Your EQ stays on either way"
             });
         self.quiet.set(false);
         self.enabled.set_visible(current.is_some());

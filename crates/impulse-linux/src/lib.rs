@@ -16,4 +16,5 @@ pub mod profiles;
 pub mod settings;
 pub mod spaces;
 pub mod status;
+pub mod tray;
 pub mod worker;
