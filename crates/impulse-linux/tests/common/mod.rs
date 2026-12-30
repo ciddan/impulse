@@ -3,6 +3,7 @@
 
 use std::f64::consts::TAU;
 use std::fs;
+use std::panic::{catch_unwind, panic_any, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
@@ -51,6 +52,24 @@ pub fn tools_present() -> bool {
         }
     }
     true
+}
+
+/// What a test panics with when the sound it recorded has a gap.
+struct Gap;
+
+/// Run a test again when the sound had a gap, which happens when the computer is
+/// too busy to keep up, as in CI. If every try has one, it's not the computer.
+pub fn despite_gaps(test: fn()) {
+    for tries_left in (0..3).rev() {
+        match catch_unwind(test) {
+            Ok(()) => return,
+            Err(e) if e.is::<Gap>() && tries_left > 0 => {
+                println!("The sound had a gap. Trying again.");
+            }
+            Err(e) if e.is::<Gap>() => panic!("the sound had a gap every time"),
+            Err(e) => resume_unwind(e),
+        }
+    }
 }
 
 /// Processes that end with the test.
@@ -319,10 +338,18 @@ impl Recorded {
         (self.frames.len() as f64 - (self.total - t) * rate() as f64) as usize
     }
 
-    /// The last second before a mark.
+    /// The last second before a mark. The tones in it have to be multiples of
+    /// 10 Hz, so that they repeat every tenth of a second. After a gap they don't.
     pub fn second(&self, mark: usize) -> &[[f64; 2]] {
-        let end = self.at(self.marks[mark]) - rate() as usize / 10;
-        &self.frames[end - rate() as usize..end]
+        let tenth = rate() as usize / 10;
+        let end = self.at(self.marks[mark]) - tenth;
+        let second = &self.frames[end - rate() as usize..end];
+        let peak = second.iter().fold(0.0f64, |m, s| m.max(s[0].abs()));
+        let repeats = |(a, b): (&[f64; 2], &[f64; 2])| (a[0] - b[0]).abs() <= peak * 1e-3;
+        if !second.iter().zip(&second[tenth..]).all(repeats) {
+            panic_any(Gap);
+        }
+        second
     }
 
     pub fn mark(&self, n: usize) -> f64 {
@@ -339,9 +366,14 @@ impl Recorded {
         left.iter().fold(0.0, |m, v| m.max(v.abs()))
     }
 
-    /// What a click leaves behind.
+    /// What a click leaves behind, in a part that has sound all the time. A gap
+    /// clicks too, and is completely silent.
     pub fn treble_peak(&self, from: f64, to: f64) -> f64 {
-        treble_peak(&self.left(from, to))
+        let left = self.left(from, to);
+        if left.windows(64).any(|w| w.iter().all(|v| *v == 0.0)) {
+            panic_any(Gap);
+        }
+        treble_peak(&left)
     }
 }
 

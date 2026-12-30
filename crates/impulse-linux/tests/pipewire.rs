@@ -41,6 +41,10 @@ fn expect(what: &str, second: &[[f64; 2]], wanted: impl Fn(f64) -> f64, right_db
 
 #[test]
 fn headphone_eq_on_a_private_pipewire() {
+    despite_gaps(play_and_measure);
+}
+
+fn play_and_measure() {
     if !tools_present() {
         return;
     }

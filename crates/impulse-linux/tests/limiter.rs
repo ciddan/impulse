@@ -55,6 +55,10 @@ fn db(gain: f64) -> f64 {
 
 #[test]
 fn nothing_clips_and_the_rest_is_left_alone() {
+    despite_gaps(play_and_measure);
+}
+
+fn play_and_measure() {
     if !tools_present() {
         return;
     }

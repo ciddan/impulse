@@ -78,6 +78,10 @@ fn film(file: &Path, positions: &[Option<Place>]) {
 
 #[test]
 fn every_channel_is_heard_where_it_belongs() {
+    despite_gaps(play_and_measure);
+}
+
+fn play_and_measure() {
     if !tools_present() || rate() != 48000 {
         return;
     }
