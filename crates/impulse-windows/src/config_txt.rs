@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 const INCLUDE_LINE: &str = "Include: Impulse\\Impulse.txt";
 /// From when the app was briefly called WinAutoConv.
@@ -24,7 +24,7 @@ const EXAMPLE_FILTERS: [&str; 2] = [
 ];
 
 /// EQ in `config.txt` that isn't Impulse's, and works on top of it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OtherEq {
     pub lines: Vec<String>,
     /// It is the example a new Equalizer APO comes with, untouched.

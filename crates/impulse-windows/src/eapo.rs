@@ -7,7 +7,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result};
 use impulse_core::profiles;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use winreg::enums::HKEY_LOCAL_MACHINE;
 use winreg::RegKey;
 
@@ -20,7 +20,7 @@ const MANAGED_FILE: &str = "Impulse.txt";
 /// Left over from when the app was briefly called WinAutoConv.
 const LEGACY_DIR: &str = "WinAutoConv";
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EapoStatus {
     pub installed: bool,
     pub config_dir: Option<String>,

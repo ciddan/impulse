@@ -4,9 +4,9 @@
 use std::path::Path;
 
 use anyhow::{bail, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CurveData {
     /// The realized correction curve, measured from the actual IR wav.
     /// Empty when no IR matches the device's mix rate (no processing).

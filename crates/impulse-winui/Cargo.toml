@@ -7,24 +7,43 @@ edition = "2021"
 license = "MIT"
 publish = false
 
+[features]
+# Put the Windows App Runtime next to the program, instead of using an
+# installed one. It downloads the runtime once.
+bundled = ["dep:windows-reactor-setup"]
+
 [build-dependencies]
 tauri-winres = "0.3"
+windows-reactor-setup = { version = "=0.101.0", optional = true }
 
 [dependencies]
+impulse-core = { path = "../impulse-core" }
 impulse-windows = { path = "../impulse-windows" }
 anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tokio = { version = "1", features = ["rt"] }
+winreg = "0.56"
+# A preview, so every version can be different.
+windows-reactor = "=0.101.0"
+windows-canvas = { version = "=0.101.0", features = ["reactor"] }
+windows-text = "=0.101.0"
 
 [dependencies.windows]
 version = "0.101"
 features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_System_Com",
+    "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ]

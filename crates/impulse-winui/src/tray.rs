@@ -1,11 +1,14 @@
 //! The tray icon and its menu.
 
 use std::sync::Arc;
+use std::thread::sleep;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use impulse_windows::Engine;
 use windows::core::{s, w, HSTRING, PCSTR, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LoadLibraryExA, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
@@ -19,43 +22,93 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::window_process::{Outbox, WindowProcess};
 use crate::worker::Worker;
 
-const CLASS: PCWSTR = w!("ImpulseTray");
 /// From the shell, about the icon.
 const ICON_EVENT: u32 = WM_APP;
+/// Open the window, or bring it to the front.
+const OPEN: u32 = WM_APP + 1;
+/// The window has gone. Not zero if it should be opened again.
+const CLOSED: u32 = WM_APP + 2;
 /// NIN_SELECT, but with the keyboard.
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
-const MENU_EQ: usize = 1;
-const MENU_QUIT: usize = 2;
+const MENU_OPEN: usize = 1;
+const MENU_EQ: usize = 2;
+const MENU_QUIT: usize = 3;
 
 struct Tray {
     engine: Arc<Engine>,
     worker: Worker,
+    window: WindowProcess,
     icon: HICON,
     /// Sent when the taskbar has (re)started, and needs the icon again.
     taskbar_created: u32,
 }
 
-/// Show the icon until the user quits.
-pub fn run(engine: Arc<Engine>) -> Result<()> {
+/// The names of the tray's hidden window. They are Impulse 1.x's own, so that
+/// starting either version while the other runs works as usual.
+fn names(id: &str) -> [HSTRING; 2] {
+    ["sic", "siw"].map(|end| HSTRING::from(format!("{id}-{end}")))
+}
+
+/// Ask the copy that already runs to show its window.
+pub fn open_in_running_copy(id: &str) {
+    /// What Impulse 1.x expects: this number, with the folder and arguments.
+    const STARTED_AGAIN: usize = 1543;
+    let [class, title] = names(id);
+    unsafe {
+        // It may have started only just now.
+        for _ in 0..40 {
+            let Ok(running) = FindWindowW(&class, &title) else {
+                sleep(Duration::from_millis(25));
+                continue;
+            };
+            // It may only take the foreground if this process lets it.
+            let mut process = 0;
+            GetWindowThreadProcessId(running, Some(&mut process));
+            let _ = AllowSetForegroundWindow(process);
+            let text = b"\0impulse";
+            let data = COPYDATASTRUCT {
+                dwData: STARTED_AGAIN,
+                cbData: text.len() as u32,
+                lpData: text.as_ptr() as *mut _,
+            };
+            let data = LPARAM(&raw const data as isize);
+            SendMessageTimeoutW(
+                running,
+                WM_COPYDATA,
+                WPARAM(0),
+                data,
+                SMTO_NORMAL,
+                5000,
+                None,
+            );
+            return;
+        }
+    }
+}
+
+/// Show the icon until the user quits. `open` opens the window too.
+pub fn run(id: &str, engine: Arc<Engine>, open: bool) -> Result<()> {
     unsafe {
         // For a sharp icon and menu. It's only refused when it's already so.
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         follow_dark_mode();
 
+        let [class, title] = names(id);
         let instance = GetModuleHandleW(None)?.into();
         RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(on_message),
             hInstance: instance,
-            lpszClassName: CLASS,
+            lpszClassName: PCWSTR(class.as_ptr()),
             ..Default::default()
         });
         // An ordinary hidden window: others don't hear about a new taskbar.
         let hwnd = CreateWindowExW(
             Default::default(),
-            CLASS,
-            w!("Impulse"),
+            &class,
+            &title,
             WS_OVERLAPPED,
             0,
             0,
@@ -81,8 +134,10 @@ pub fn run(engine: Arc<Engine>) -> Result<()> {
 
         let window = hwnd.0 as isize;
         let failed = move |text: String| notify(HWND(window as _), &text);
+        let outbox = Outbox::default();
         let tray = Box::new(Tray {
-            worker: Worker::start(engine.clone(), failed),
+            worker: Worker::start(engine.clone(), outbox.clone(), failed),
+            window: WindowProcess::new(outbox),
             engine,
             icon: HICON(icon.0),
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
@@ -90,6 +145,10 @@ pub fn run(engine: Arc<Engine>) -> Result<()> {
         // At sign-in the taskbar may not be there yet. It says when it is.
         tray.add_icon(hwnd);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(tray) as isize);
+
+        if open {
+            PostMessageW(Some(hwnd), OPEN, WPARAM(0), LPARAM(0))?;
+        }
 
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
@@ -108,6 +167,18 @@ fn with_tray<T>(hwnd: HWND, use_it: impl FnOnce(&mut Tray) -> T) -> Option<T> {
 
 extern "system" fn on_message(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match message {
+        OPEN => open_window(hwnd),
+        CLOSED => {
+            with_tray(hwnd, |tray| tray.window.forget());
+            if w.0 != 0 {
+                open_window(hwnd);
+            }
+        }
+        // Impulse was started again, and that one asks this one to show.
+        WM_COPYDATA => {
+            open_window(hwnd);
+            return LRESULT(1);
+        }
         ICON_EVENT => {
             if let NIN_SELECT | NIN_KEYSELECT | WM_CONTEXTMENU = l.0 as u32 & 0xffff {
                 let at = |shift: usize| (w.0 >> shift) as i16 as i32;
@@ -122,7 +193,9 @@ extern "system" fn on_message(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) ->
             let _ = Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd));
             let tray = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut Tray;
             if !tray.is_null() {
-                Box::from_raw(tray).worker.stop();
+                let mut tray = Box::from_raw(tray);
+                tray.window.close();
+                tray.worker.stop();
             }
             PostQuitMessage(0);
         },
@@ -134,11 +207,26 @@ extern "system" fn on_message(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) ->
     LRESULT(0)
 }
 
+fn open_window(hwnd: HWND) {
+    let window = hwnd.0 as isize;
+    let closed = move |again: bool| {
+        let again = WPARAM(usize::from(again));
+        let _ = unsafe { PostMessageW(Some(HWND(window as _)), CLOSED, again, LPARAM(0)) };
+    };
+    let opened = with_tray(hwnd, |tray| {
+        tray.window.open(tray.worker.requests(), closed)
+    });
+    if let Some(Err(e)) = opened {
+        notify(hwnd, &format!("Could not open the window. {e:#}"));
+    }
+}
+
 fn show_menu(hwnd: HWND, x: i32, y: i32) {
     let Some(eq_on) = with_tray(hwnd, |tray| tray.engine.master_enabled()) else {
         return;
     };
     match ask(hwnd, x, y, eq_on) {
+        MENU_OPEN => open_window(hwnd),
         MENU_EQ => {
             // The opposite of what the menu showed.
             with_tray(hwnd, |tray| tray.worker.set_eq(!eq_on));
@@ -156,6 +244,7 @@ fn ask(hwnd: HWND, x: i32, y: i32, eq_on: bool) -> usize {
         let Ok(menu) = CreatePopupMenu() else {
             return 0;
         };
+        let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open Impulse"));
         let checked = if eq_on { MF_CHECKED } else { MF_UNCHECKED };
         let _ = AppendMenuW(menu, MF_STRING | checked, MENU_EQ, w!("EQ enabled"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);

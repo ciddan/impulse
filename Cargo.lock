@@ -1992,10 +1992,18 @@ name = "impulse-winui"
 version = "1.1.0"
 dependencies = [
  "anyhow",
+ "impulse-core",
  "impulse-windows",
+ "serde",
+ "serde_json",
  "tauri-winres",
  "tokio",
  "windows 0.101.0",
+ "windows-canvas",
+ "windows-reactor",
+ "windows-reactor-setup",
+ "windows-text",
+ "winreg",
 ]
 
 [[package]]
@@ -5121,6 +5129,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-canvas"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c54d9ce4c0f760ed6895cb1d1b3bb68759302bed57385a802a9ace8d869be0fd"
+dependencies = [
+ "windows-composition",
+ "windows-core 0.101.0",
+ "windows-numerics 0.101.0",
+ "windows-reactor",
+ "windows-text",
+]
+
+[[package]]
 name = "windows-collections"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5136,6 +5157,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c988c3f56b2a0cf740d2837950f25c43539ea6c004a5244085ce6749e1c61f29"
 dependencies = [
  "windows-core 0.101.0",
+]
+
+[[package]]
+name = "windows-composition"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78db37458532197b80463133cfa695fe598cf16c7c0b3eb66533a09d2060da60"
+dependencies = [
+ "windows-collections 0.101.0",
+ "windows-core 0.101.0",
+ "windows-numerics 0.101.0",
+ "windows-time",
 ]
 
 [[package]]
@@ -5262,6 +5295,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-reactor"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f2d755c3d2a33804af666bfb59ba478d57d6c0bffbcc20d8aa7d179af143dde"
+dependencies = [
+ "windows-collections 0.101.0",
+ "windows-core 0.101.0",
+ "windows-future 0.101.0",
+ "windows-reference",
+ "windows-threading 0.101.0",
+ "windows-time",
+ "windows-window",
+]
+
+[[package]]
+name = "windows-reactor-setup"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a96af2a2082794aa1eef06a169f9a8f5e1a6a808f05da17441287203a314cc58"
+
+[[package]]
 name = "windows-reference"
 version = "0.101.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5386,6 +5440,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-text"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "051e974f103f1be4e3d6dedbb616e594d7729125ecb34034e6cd69023c72e7a0"
+dependencies = [
+ "windows-core 0.101.0",
+ "windows-numerics 0.101.0",
+]
+
+[[package]]
 name = "windows-threading"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5419,6 +5483,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4060a1da109b9d0326b7262c8e12c84df67cc0dbc9e33cf49e01ccc2eb63631"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-window"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63801e9bea16603bf855cac3ec3c9e3574dda12eabb442a99d7c771b5fbf5a8f"
+dependencies = [
+ "windows-core 0.101.0",
 ]
 
 [[package]]

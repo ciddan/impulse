@@ -1,8 +1,12 @@
-//! Impulse for Windows. This process always runs: it has the tray icon, and
-//! does all the work. It stays small, as it has no window.
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! Impulse for Windows, as two processes. The one that always runs has the tray
+//! icon and does all the work. It stays small, as it has no window: that is the
+//! other one, which only runs while the window is open.
+#![windows_subsystem = "windows"]
 
 mod tray;
+mod ui;
+mod window_process;
+mod wire;
 mod worker;
 
 use std::path::PathBuf;
@@ -21,28 +25,35 @@ use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 const ID: &str = "com.ciddan.impulse";
 
 fn main() {
-    if let Err(error) = run() {
+    let asked = |option: &str| std::env::args().any(|a| a == option);
+    if asked("--window") {
+        return ui::run();
+    }
+    if let Err(error) = run(!asked("--minimized")) {
         let text = HSTRING::from(format!("Impulse could not start.\n\n{error:#}"));
         unsafe { MessageBoxW(None, &text, w!("Impulse"), MB_OK | MB_ICONERROR) };
         std::process::exit(1);
     }
 }
 
-fn run() -> Result<()> {
+fn run(open: bool) -> Result<()> {
     let id = test_setting("IMPULSE_TEST_ID").unwrap_or_else(|| ID.into());
     let Some(_only_copy) = only_copy(&id)? else {
+        if open {
+            tray::open_in_running_copy(&id);
+        }
         return Ok(());
     };
-    let data_dir = roaming_app_data()?.join(id);
+    let data_dir = roaming_app_data()?.join(&id);
     let engine = match test_setting("IMPULSE_TEST_CONFIG_DIR") {
         Some(config_dir) => Engine::open_with_config_dir(data_dir, config_dir),
         None => Engine::open(data_dir),
     };
-    tray::run(Arc::new(engine))
+    tray::run(&id, Arc::new(engine), open)
 }
 
 /// Debug builds can run next to the real Impulse, without changing the sound.
-fn test_setting(name: &str) -> Option<String> {
+pub fn test_setting(name: &str) -> Option<String> {
     cfg!(debug_assertions)
         .then(|| std::env::var(name).ok())
         .flatten()

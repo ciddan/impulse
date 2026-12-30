@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use anyhow::{bail, Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use impulse_core::autoeq;
 use impulse_core::curves::{self, CurveData};
@@ -15,7 +15,7 @@ use impulse_core::state::{self, AppState, AssignedProfile};
 use crate::devices::{self, AudioDevice};
 use crate::{eapo, irs, managed_config};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceView {
     #[serde(flatten)]
     pub device: AudioDevice,
@@ -23,14 +23,14 @@ pub struct DeviceView {
     pub assignment: Option<AssignedProfile>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OfflineAssignment {
     pub device_guid: String,
     pub device_name: String,
     pub assignment: AssignedProfile,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Status {
     pub eapo: eapo::EapoStatus,
     /// The user chose to keep the other EQ in Equalizer APO as it is now.
