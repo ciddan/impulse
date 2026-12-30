@@ -251,7 +251,7 @@ fn every_channel_is_heard_where_it_belongs() {
 
     // Changing the room may be a moment of silence, but never a louder one.
     let (before, after) = (4, 5);
-    let swap = tape.peak(live_until, tape.mark(after) - 1.1);
+    let swap = tape.steady_peak(live_until, tape.mark(after) - 1.1);
     let loudest = [before, after].map(|n| tape.peak(tape.mark(n) - 1.1, tape.mark(n) - 0.1));
     let loudest = loudest[0].max(loudest[1]);
     println!("changing the room: peak {swap:.4}, otherwise {loudest:.4}");

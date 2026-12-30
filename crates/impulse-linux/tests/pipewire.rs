@@ -211,7 +211,7 @@ fn headphone_eq_on_a_private_pipewire() {
     );
     assert!(live < 1e-5, "live changes click");
     // While the filter is replaced, sound may drop out but never get louder.
-    let swap = tape.peak(live_until, tape.mark(9));
+    let swap = tape.steady_peak(live_until, tape.mark(9));
     let last_second = |n: usize| tape.peak(tape.mark(n) - 1.1, tape.mark(n) - 0.1);
     let (before, after) = (last_second(8), last_second(9));
     println!("replacing the filter: peak {swap:.4}, before {before:.4}, after {after:.4}");

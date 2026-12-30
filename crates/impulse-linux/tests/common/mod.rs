@@ -303,7 +303,12 @@ impl Tape {
     /// Notice it when the sound skips, from now on. The player has to be the only
     /// one, and its first channel may only have tones that are multiples of 10 Hz.
     pub fn follow_player(&self) {
-        link("pw-cat:output_FL", "tape:input_FC");
+        self.follow("pw-cat");
+    }
+
+    /// Record what a program plays too, before Impulse gets it.
+    pub fn follow(&self, program: &str) {
+        link(&format!("{program}:output_FL"), "tape:input_FC");
     }
 
     pub fn now(&self) -> f64 {
@@ -313,6 +318,10 @@ impl Tape {
     /// Give the last change 1.7 s. Its last second is measured afterwards.
     pub fn mark(&mut self) {
         sleep(Duration::from_millis(1700));
+        self.mark_now();
+    }
+
+    pub fn mark_now(&mut self) {
         self.marks.push(Mark {
             time: self.now(),
             frame: self.recorded(),
@@ -344,7 +353,7 @@ impl Tape {
     }
 
     /// How many frames are in the file so far.
-    fn recorded(&self) -> usize {
+    pub fn recorded(&self) -> usize {
         (fs::metadata(&self.file).unwrap().len() / FRAME_BYTES) as usize
     }
 
@@ -352,9 +361,14 @@ impl Tape {
     /// shorter when less was recorded.
     fn played_lately(&self, frames: usize) -> Vec<f64> {
         let end = self.marks.last().unwrap().frame;
-        let frames = frames.min(end);
+        self.played_since(end - frames.min(end))
+    }
+
+    /// What came straight from the player from a frame up to the last mark.
+    pub fn played_since(&self, start: usize) -> Vec<f64> {
+        let frames = self.marks.last().unwrap().frame - start;
         let mut file = fs::File::open(&self.file).unwrap();
-        let start = (end - frames) as u64 * FRAME_BYTES;
+        let start = start as u64 * FRAME_BYTES;
         file.seek(SeekFrom::Start(start)).unwrap();
         let mut bytes = vec![0; frames * FRAME_BYTES as usize];
         file.read_exact(&mut bytes).unwrap();
@@ -465,24 +479,41 @@ impl Recorded {
         loudest(&self.left(self.at(from)..self.at(to)))
     }
 
+    /// The peak of a short moment, also right before a skip.
+    pub fn peak_from(&self, from: f64, secs: f64) -> f64 {
+        let start = self.at(from);
+        loudest(&self.left(start..start + (secs * rate() as f64) as usize))
+    }
+
     /// What a click leaves behind. A skip clicks too, so those moments are left out.
     pub fn treble_peak(&self, from: f64, to: f64) -> f64 {
+        let parts = self.between_skips(from, to).into_iter();
+        parts.map(|p| treble_peak(&p)).fold(0.0, f64::max)
+    }
+
+    /// The peak without the moments around a skip, when a room's echoes no longer
+    /// line up with the sound and may add up to more.
+    pub fn steady_peak(&self, from: f64, to: f64) -> f64 {
+        let parts = self.between_skips(from, to).into_iter();
+        parts.map(|p| loudest(&p)).fold(0.0, f64::max)
+    }
+
+    fn between_skips(&self, from: f64, to: f64) -> Vec<Vec<f64>> {
         let (from, to) = (self.at(from), self.at(to));
         let mut parts = Vec::new();
         let mut start = from;
         for skip in self.skips.iter().filter(|s| s.end > from && s.start < to) {
             if skip.start > start {
-                parts.push(start..skip.start);
+                parts.push(self.left(start..skip.start));
             }
             start = skip.end;
         }
         if start < to {
-            parts.push(start..to);
+            parts.push(self.left(start..to));
         }
         let checked: usize = parts.iter().map(|p| p.len()).sum();
-        assert!(checked * 2 > to - from, "too many skips to hear clicks");
-        let peaks = parts.into_iter().map(|p| treble_peak(&self.left(p)));
-        peaks.fold(0.0, f64::max)
+        assert!(checked * 2 > to - from, "too many skips to check the sound");
+        parts
     }
 }
 
