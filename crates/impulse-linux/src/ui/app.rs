@@ -12,13 +12,12 @@ use relm4::adw::prelude::*;
 use relm4::{adw, gtk, Component, ComponentParts, ComponentSender};
 
 use impulse_linux::engine::{Engine, Runner};
+use impulse_linux::guard::Places;
 use impulse_linux::pipewire::{self, Monitor, Output};
-use impulse_linux::settings::{
-    config_home, data_dir, data_home, Headphones, Listen, Removed, Settings,
-};
+use impulse_linux::settings::{config_home, data_dir, Headphones, Listen, Removed, Settings};
 use impulse_linux::status::{Guard, Sound};
 use impulse_linux::tray::{self, TrayIcon};
-use impulse_linux::{guard, login, profiles, spaces, worker};
+use impulse_linux::{login, profiles, spaces, worker};
 
 use super::add::{self, Choice};
 use super::view::Widgets;
@@ -255,7 +254,11 @@ impl Component for App {
                     // The app may have moved.
                     model.set_at_login(&sender, true);
                 }
-                if model.settings.surround && !guard::installed(&data_home(), &config_home()) {
+                let guard = Places::of_user();
+                if let Err(e) = guard.tidy() {
+                    widgets.say(&format!("{e:#}"));
+                }
+                if model.settings.surround && !guard.installed() {
                     ask::update(&root, sender.input_sender());
                 }
             }
@@ -464,8 +467,7 @@ impl Component for App {
                 });
             }
             Msg::Surround(true) => {
-                let ready = self.sound.guard != Guard::Missing
-                    && guard::installed(&data_home(), &config_home());
+                let ready = self.sound.guard != Guard::Missing && Places::of_user().installed();
                 if ready {
                     let head = self.settings.space.head.clone();
                     self.fetch(widgets, &sender, head, Msg::SurroundOn);
@@ -482,9 +484,7 @@ impl Component for App {
             }
             Msg::SetUp => {
                 widgets.busy(true);
-                sender.spawn_oneshot_command(|| {
-                    Done::SetUp(guard::set_up(&data_home(), &config_home()))
-                });
+                sender.spawn_oneshot_command(|| Done::SetUp(Places::of_user().set_up()));
             }
             Msg::Surround(false) => {
                 self.settings.surround = false;

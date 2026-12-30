@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Impulse
+GenericName=Headphone EQ
+Comment=Better sound for your headphones, and surround for films
+Exec=impulse
+Icon=com.ciddan.impulse
+Terminal=false
+Categories=AudioVideo;Audio;GTK;
+Keywords=equalizer;equaliser;eq;autoeq;headphones;surround;audio;sound;
+StartupNotify=true
+StartupWMClass=com.ciddan.impulse

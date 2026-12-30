@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use impulse_core::state::AssignedProfile;
 use impulse_core::surround::{write_ears, CHANNELS};
-use impulse_linux::guard;
+use impulse_linux::guard::Places;
 use impulse_linux::pipewire::Snapshot;
 use impulse_linux::settings::{profile_dir, Headphones, Profile, Settings, DEFAULT_HEAD};
 use impulse_linux::spaces::recording_file;
@@ -119,8 +119,13 @@ pub fn private_pipewire(dir: &Path) -> Running {
     )
     .unwrap();
 
-    assert!(guard::install(&dir.join("share"), &dir.join("config")).unwrap());
-    assert!(!guard::install(&dir.join("share"), &dir.join("config")).unwrap());
+    let guard = Places {
+        package: dir.join("no-package"),
+        data: dir.join("share"),
+        config: dir.join("config"),
+    };
+    assert!(guard.install().unwrap());
+    assert!(!guard.install().unwrap());
 
     std::env::set_var("XDG_DATA_HOME", dir.join("share"));
     std::env::set_var("XDG_RUNTIME_DIR", &rt);
