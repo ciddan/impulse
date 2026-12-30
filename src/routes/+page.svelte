@@ -7,6 +7,7 @@
 	import ProfileSearch from "$lib/components/ProfileSearch.svelte";
 	import ResponseSection from "$lib/components/ResponseSection.svelte";
 	import HeadroomSection from "$lib/components/HeadroomSection.svelte";
+	import OtherEqOff from "$lib/components/OtherEqOff.svelte";
 	import OtherProfiles from "$lib/components/OtherProfiles.svelte";
 	import AppFooter from "$lib/components/AppFooter.svelte";
 
@@ -60,6 +61,7 @@
 		</section>
 
 		<OtherProfiles />
+		<OtherEqOff />
 
 		{#if app.actionError}
 			<div class="banner error">{app.actionError}</div>

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { openUrl } from "@tauri-apps/plugin-opener";
 	import { app } from "$lib/state.svelte";
+	import OtherEqBanner from "./OtherEqBanner.svelte";
 </script>
 
 {#if app.pendingUpdate}
@@ -32,4 +33,6 @@
 		<strong>One step left:</strong> hook Impulse into Equalizer APO's config.
 		<button onclick={() => app.setupInclude()} disabled={app.busy}>Set up now</button>
 	</div>
+{:else if app.status?.eapo.other_eq && !app.status.other_eq_kept}
+	<OtherEqBanner eq={app.status.eapo.other_eq} />
 {/if}

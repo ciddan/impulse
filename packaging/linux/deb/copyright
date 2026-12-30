@@ -1,0 +1,13 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Impulse
+Source: https://github.com/ciddan/impulse
+
+Files: *
+Copyright: 2026 Mikael Selander
+License: MIT
+Comment: The licenses of the libraries in the program are in CREDITS in this folder.
+
+Files: crates/impulse-core/heads/*.wav
+Copyright: TU Berlin, Huawei Technologies Munich and Sennheiser electronic
+License: CC-BY-4.0
+Comment: Adapted from the HUTUBS database. See heads.md in this folder.

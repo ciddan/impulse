@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push makes the run of an older one pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Line numbers in a backtrace, and no more: faster to build, and a smaller cache.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  style:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: cargo fmt --all -- --check
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          save-if: ${{ startsWith(github.ref, 'refs/heads/') }}
+      - run: pnpm install --frozen-lockfile
+      - run: cargo test --locked -p impulse-core -p impulse
+      # Without the installer, which needs the key that signs updates.
+      - run: pnpm tauri build --no-bundle
+
+  linux:
+    uses: ./.github/workflows/linux.yml

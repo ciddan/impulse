@@ -4,16 +4,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
+use impulse_core::profiles;
 use serde::Serialize;
 use winreg::enums::HKEY_LOCAL_MACHINE;
 use winreg::RegKey;
 
+use crate::config_txt::{ConfigTxt, OtherEq};
+
 const MANAGED_DIR: &str = "Impulse";
 const MANAGED_FILE: &str = "Impulse.txt";
-const INCLUDE_LINE: &str = "Include: Impulse\\Impulse.txt";
-/// Pre-rename artifacts (app was briefly called WinAutoConv) to migrate away.
-const LEGACY_INCLUDE_LINE: &str = "Include: WinAutoConv\\WinAutoConv.txt";
+/// Left over from when the app was briefly called WinAutoConv.
 const LEGACY_DIR: &str = "WinAutoConv";
 
 #[derive(Debug, Clone, Serialize)]
@@ -23,6 +24,10 @@ pub struct EapoStatus {
     pub install_dir: Option<String>,
     /// True once our Include line is present in config.txt
     pub include_installed: bool,
+    /// EQ in config.txt that works on top of Impulse's.
+    pub other_eq: Option<OtherEq>,
+    /// Whether Impulse has turned such EQ off, and can turn it back on.
+    pub other_eq_off: bool,
 }
 
 pub fn detect() -> EapoStatus {
@@ -38,6 +43,8 @@ pub fn detect() -> EapoStatus {
                 config_dir: None,
                 install_dir: None,
                 include_installed: false,
+                other_eq: None,
+                other_eq_off: false,
             }
         }
     };
@@ -50,23 +57,22 @@ pub fn detect() -> EapoStatus {
     });
 
     let config_dir = config_dir.filter(|p| Path::new(p).is_dir());
-    let include_installed = config_dir
+    let config = config_dir
         .as_deref()
-        .map(|dir| {
-            fs::read_to_string(Path::new(dir).join("config.txt"))
-                .map(|c| {
-                    c.lines()
-                        .any(|l| l.trim().eq_ignore_ascii_case(INCLUDE_LINE))
-                })
-                .unwrap_or(false)
-        })
-        .unwrap_or(false);
+        .and_then(|dir| ConfigTxt::read(&config_txt(dir)).ok())
+        .unwrap_or_default();
+    let example = config_dir
+        .as_deref()
+        .and_then(|dir| fs::read(Path::new(dir).join("example.txt")).ok())
+        .unwrap_or_default();
 
     EapoStatus {
         installed: config_dir.is_some(),
         config_dir,
         install_dir,
-        include_installed,
+        include_installed: config.has_include(),
+        other_eq: config.other_eq(&example),
+        other_eq_off: config.is_other_eq_off(),
     }
 }
 
@@ -121,6 +127,10 @@ pub fn device_enabled(endpoint_guid: &str) -> bool {
     false
 }
 
+fn config_txt(config_dir: &str) -> PathBuf {
+    Path::new(config_dir).join("config.txt")
+}
+
 pub fn managed_dir(config_dir: &str) -> PathBuf {
     Path::new(config_dir).join(MANAGED_DIR)
 }
@@ -129,52 +139,47 @@ pub fn profiles_dir(config_dir: &str) -> PathBuf {
     managed_dir(config_dir).join("profiles")
 }
 
+/// Change config.txt, but only write it if that made a difference.
+fn change_config_txt(config_dir: &str, change: impl FnOnce(&mut ConfigTxt)) -> Result<()> {
+    let file = config_txt(config_dir);
+    let before = ConfigTxt::read(&file).with_context(|| format!("read {}", file.display()))?;
+    let mut after = before.clone();
+    change(&mut after);
+    if after == before {
+        return Ok(());
+    }
+    after.write(&file).with_context(|| {
+        format!(
+            "Could not write {}. Equalizer APO's config directory is normally writable \
+             without elevation; check permissions.",
+            file.display()
+        )
+    })
+}
+
 /// Make sure config.txt pulls in our managed file. Idempotent; also migrates
 /// away any pre-rename include line and directory.
 pub fn ensure_include(config_dir: &str) -> Result<()> {
-    let config_txt = Path::new(config_dir).join("config.txt");
-    let mut current = fs::read_to_string(&config_txt).unwrap_or_default();
-
-    // Legacy migration: drop the old include line and remove the old dir.
-    if current
-        .lines()
-        .any(|l| l.trim().eq_ignore_ascii_case(LEGACY_INCLUDE_LINE))
-    {
-        current = current
-            .lines()
-            .filter(|l| !l.trim().eq_ignore_ascii_case(LEGACY_INCLUDE_LINE))
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !current.is_empty() {
-            current.push('\n');
-        }
-        fs::write(&config_txt, &current).ok();
-    }
+    change_config_txt(config_dir, ConfigTxt::add_include)?;
     let legacy_dir = Path::new(config_dir).join(LEGACY_DIR);
     if legacy_dir.is_dir() {
         fs::remove_dir_all(&legacy_dir).ok();
     }
-
-    if current
-        .lines()
-        .any(|l| l.trim().eq_ignore_ascii_case(INCLUDE_LINE))
-    {
-        return Ok(());
-    }
-    let mut updated = current;
-    if !updated.is_empty() && !updated.ends_with('\n') {
-        updated.push('\n');
-    }
-    updated.push_str(INCLUDE_LINE);
-    updated.push('\n');
-    fs::write(&config_txt, updated).with_context(|| {
-        format!(
-            "Could not write {}. Equalizer APO's config directory is normally writable \
-             without elevation; check permissions.",
-            config_txt.display()
-        )
-    })?;
     Ok(())
+}
+
+/// Turn off the EQ in config.txt that isn't Impulse's, after saving a copy of
+/// the file in Impulse's folder.
+pub fn turn_off_other_eq(config_dir: &str) -> Result<()> {
+    ConfigTxt::read(&config_txt(config_dir))
+        .and_then(|config| config.back_up(&managed_dir(config_dir)))
+        .context("Could not back up config.txt, so nothing was changed")?;
+    change_config_txt(config_dir, ConfigTxt::turn_off_other_eq)
+}
+
+/// Undo `turn_off_other_eq`.
+pub fn turn_on_other_eq(config_dir: &str) -> Result<()> {
+    change_config_txt(config_dir, ConfigTxt::turn_on_other_eq)
 }
 
 /// One device's rendered section of the managed config.
@@ -230,25 +235,5 @@ pub fn install_profile_files(
     profile_key: &str,
     files: &[(String, Vec<u8>)],
 ) -> Result<PathBuf> {
-    if files.is_empty() {
-        bail!("no profile files to install");
-    }
-    let dir = profiles_dir(config_dir).join(profile_key);
-    fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
-    for (name, bytes) in files {
-        let path = dir.join(name);
-        fs::write(&path, bytes).with_context(|| format!("write {}", path.display()))?;
-    }
-    Ok(dir)
-}
-
-/// Filesystem-safe key for a profile.
-pub fn sanitize_key(source: &str, name: &str) -> String {
-    let raw = format!("{}__{}", source, name);
-    raw.chars()
-        .map(|c| match c {
-            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-            c => c,
-        })
-        .collect()
+    profiles::install(&profiles_dir(config_dir), profile_key, files)
 }

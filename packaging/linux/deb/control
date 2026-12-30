@@ -1,0 +1,12 @@
+Package: impulse
+Version: @VERSION@
+Section: sound
+Priority: optional
+Architecture: amd64
+Maintainer: ciddan
+Homepage: https://github.com/ciddan/impulse
+Depends: hicolor-icon-theme, libadwaita-1-0 (>= 1.9), libc6 (>= 2.39), libcairo2, libgcc-s1, libglib2.0-0t64, libgtk-4-1 (>= 4.22), libpango-1.0-0, libpangocairo-1.0-0, pipewire, pipewire-bin, systemd, wireplumber (>= 0.5)
+Description: EQ for your headphones, and surround for films
+ Impulse corrects the sound of your headphones with measurements from AutoEq, and
+ plays films with 5.1 or 7.1 sound all around you. It works with PipeWire, for
+ everything you listen to.

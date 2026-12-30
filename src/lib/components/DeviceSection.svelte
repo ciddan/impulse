@@ -42,8 +42,8 @@
 
 {#if device && !device.apo_enabled && status.eapo.installed}
 	<div class="hint">
-		Equalizer APO isn't enabled on “{device.name}”. Enable it in its device selector
-		(one-time, needs an audio restart), then profiles applied here will work.
+		Equalizer APO isn't enabled on “{device.name}”. Enable it in its device selector (one-time,
+		needs an audio restart), then profiles applied here will work.
 		<button
 			class="link"
 			onclick={() => openConfigurator().catch((e) => (app.actionError = String(e)))}

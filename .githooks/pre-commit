@@ -11,4 +11,4 @@ echo "pre-commit: oxfmt --check"
 pnpm exec oxfmt --check src
 
 echo "pre-commit: cargo fmt --check"
-cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+cargo fmt --all -- --check

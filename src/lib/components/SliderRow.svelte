@@ -10,16 +10,7 @@
 		disabled?: boolean;
 		oninput: (value: number) => void;
 	}
-	let {
-		label = "",
-		display,
-		value,
-		min,
-		max,
-		step,
-		disabled = false,
-		oninput,
-	}: Props = $props();
+	let { label = "", display, value, min, max, step, disabled = false, oninput }: Props = $props();
 
 	const fill = $derived(`${(((value - min) / (max - min)) * 100).toFixed(1)}%`);
 </script>

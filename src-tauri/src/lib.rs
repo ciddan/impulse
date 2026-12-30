@@ -1,7 +1,6 @@
-mod autoeq;
+mod config_txt;
 mod devices;
 mod eapo;
-mod state;
 
 use std::fs;
 use std::path::PathBuf;
@@ -13,7 +12,10 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as _;
 
-use state::{AppState, AssignedProfile};
+use impulse_core::autoeq;
+use impulse_core::curves::{self, CurveData};
+use impulse_core::profiles::{self, CURVES_FILE, CUSTOM_SOURCE};
+use impulse_core::state::{self, AppState, AssignedProfile};
 
 struct Shared {
     state: Mutex<AppState>,
@@ -37,6 +39,8 @@ struct DeviceView {
 #[derive(Serialize)]
 struct AppStatus {
     eapo: eapo::EapoStatus,
+    /// The user chose to keep the other EQ in Equalizer APO as it is now.
+    other_eq_kept: bool,
     devices: Vec<DeviceView>,
     /// Assignments for devices that are not currently connected.
     offline_assignments: Vec<OfflineAssignment>,
@@ -100,15 +104,10 @@ fn regenerate(app: &AppHandle) -> Result<(), String> {
     let mut sections = Vec::new();
     for (guid, profile) in &st.assignments {
         let live = devices.iter().find(|d| d.guid.eq_ignore_ascii_case(guid));
-        let key = eapo::sanitize_key(&profile.source, &profile.name);
+        let key = profiles::sanitize_key(&profile.source, &profile.name);
         let profile_dir = eapo::profiles_dir(config_dir).join(&key);
 
-        let rate = live.map(|d| d.sample_rate);
-        let ir_file = match rate {
-            Some(44100) => Some("minphase_44100.wav"),
-            Some(48000) => Some("minphase_48000.wav"),
-            _ => None,
-        };
+        let ir_file = live.and_then(|d| profiles::ir_file(d.sample_rate));
 
         // Convolution or nothing: without an IR matching the device's mix
         // rate, the device gets no processing (the UI explains why).
@@ -120,12 +119,7 @@ fn regenerate(app: &AppHandle) -> Result<(), String> {
         }
 
         let mut lines = Vec::new();
-        // Pre-gain: user headroom, plus automatic compensation for the bass
-        // shelf's positive gain so the shelf can never introduce clipping.
-        let mut preamp = st.headroom_db;
-        if st.compensate_shelf {
-            preamp -= profile.bass_gain_db.max(0.0);
-        }
+        let preamp = st.pre_gain_db(profile);
         if preamp < 0.0 {
             lines.push(format!("Preamp: {:.1} dB", preamp));
         }
@@ -182,11 +176,7 @@ fn build_status(app: &AppHandle) -> Result<AppStatus, String> {
         .iter()
         .map(|d| DeviceView {
             apo_enabled: eapo_status.installed && eapo::device_enabled(&d.guid),
-            assignment: st
-                .assignments
-                .iter()
-                .find(|(g, _)| g.eq_ignore_ascii_case(&d.guid))
-                .map(|(_, p)| p.clone()),
+            assignment: st.profile(&d.guid).cloned(),
             device: d.clone(),
         })
         .collect();
@@ -206,6 +196,10 @@ fn build_status(app: &AppHandle) -> Result<AppStatus, String> {
     let (accent, accent_light, accent_dark) = system_accent();
 
     Ok(AppStatus {
+        other_eq_kept: eapo_status
+            .other_eq
+            .as_ref()
+            .is_some_and(|eq| eq.lines == st.kept_other_eq),
         eapo: eapo_status,
         devices: device_views,
         offline_assignments,
@@ -263,7 +257,7 @@ async fn apply_profile(
         .await
         .map_err(err_str)?;
 
-    let key = eapo::sanitize_key(&source, &name);
+    let key = profiles::sanitize_key(&source, &name);
     let mut to_write: Vec<(String, Vec<u8>)> = files.irs.iter().cloned().collect();
     to_write.extend(files.extras.iter().cloned());
     eapo::install_profile_files(&config_dir, &key, &to_write).map_err(err_str)?;
@@ -272,35 +266,22 @@ async fn apply_profile(
     {
         let shared = app.state::<Shared>();
         let mut st = shared.state.lock().unwrap();
-        // Keep the device's bass shelf when swapping profiles.
-        let (bass_gain_db, bass_fc) = st
-            .assignments
-            .get(&device_guid)
-            .map(|p| (p.bass_gain_db, p.bass_fc))
-            .unwrap_or((0.0, 350.0));
-        st.assignments.insert(
-            device_guid.clone(),
-            AssignedProfile {
-                source,
-                form,
-                name,
-                // Kept for state-file compatibility; download_profile fails
-                // without IRs, so an assignment always has them.
-                has_ir: has_ir || !files.irs.is_empty(),
-                bass_gain_db,
-                bass_fc,
-            },
+        st.assign(
+            device_guid,
+            device_name,
+            source,
+            form,
+            name,
+            // Kept for state-file compatibility; download_profile fails
+            // without IRs, so an assignment always has them.
+            has_ir || !files.irs.is_empty(),
         );
-        st.device_names.insert(device_guid, device_name);
         state::save(&app_data_dir(&app)?, &st).map_err(err_str)?;
     }
 
     regenerate(&app)?;
     build_status(&app)
 }
-
-/// Marker source for user-supplied impulse responses.
-const CUSTOM_SOURCE: &str = "custom";
 
 /// Pick a WAV impulse response and assign it to a device. Returns None when
 /// the user cancels the picker.
@@ -360,7 +341,7 @@ async fn apply_custom_ir(
         .unwrap_or("impulse")
         .to_string();
     let bytes = fs::read(&path).map_err(err_str)?;
-    let key = eapo::sanitize_key(CUSTOM_SOURCE, &stem);
+    let key = profiles::sanitize_key(CUSTOM_SOURCE, &stem);
     let ir_name = format!("minphase_{}.wav", ir_rate);
     eapo::install_profile_files(&config_dir, &key, &[(ir_name, bytes)]).map_err(err_str)?;
     eapo::ensure_include(&config_dir).map_err(err_str)?;
@@ -368,23 +349,14 @@ async fn apply_custom_ir(
     {
         let shared = app.state::<Shared>();
         let mut st = shared.state.lock().unwrap();
-        let (bass_gain_db, bass_fc) = st
-            .assignments
-            .get(&device_guid)
-            .map(|p| (p.bass_gain_db, p.bass_fc))
-            .unwrap_or((0.0, 350.0));
-        st.assignments.insert(
-            device_guid.clone(),
-            AssignedProfile {
-                source: CUSTOM_SOURCE.into(),
-                form: CUSTOM_SOURCE.into(),
-                name: stem,
-                has_ir: true,
-                bass_gain_db,
-                bass_fc,
-            },
+        st.assign(
+            device_guid,
+            device_name,
+            CUSTOM_SOURCE.into(),
+            CUSTOM_SOURCE.into(),
+            stem,
+            true,
         );
-        st.device_names.insert(device_guid, device_name);
         state::save(&app_data_dir(&app)?, &st).map_err(err_str)?;
     }
 
@@ -397,10 +369,7 @@ fn clear_profile(app: AppHandle, device_guid: String) -> CmdResult<AppStatus> {
     {
         let shared = app.state::<Shared>();
         let mut st = shared.state.lock().unwrap();
-        st.assignments
-            .retain(|g, _| !g.eq_ignore_ascii_case(&device_guid));
-        st.device_names
-            .retain(|g, _| !g.eq_ignore_ascii_case(&device_guid));
+        st.clear(&device_guid);
         state::save(&app_data_dir(&app)?, &st).map_err(err_str)?;
     }
     regenerate(&app)?;
@@ -420,141 +389,6 @@ fn set_master(app: AppHandle, enabled: bool) -> CmdResult<AppStatus> {
     build_status(&app)
 }
 
-#[derive(Serialize, Default)]
-struct CurveData {
-    /// The realized correction curve, measured from the actual IR wav.
-    /// Empty when no IR matches the device's mix rate (no processing).
-    eq: Vec<(f32, f32)>,
-    /// "convolver" when eq was measured from the IR, else "none".
-    eq_source: String,
-    /// The IR's built-in preamp (its peak gain, dB) — the chart's eq curve is
-    /// normalized by this so shapes are comparable against target.
-    ir_preamp_db: f32,
-    /// Measured raw response (dBr, AutoEq-normalized).
-    raw: Vec<(f32, f32)>,
-    /// Smoothed measured response.
-    smoothed: Vec<(f32, f32)>,
-    /// AutoEq's post-EQ response, raw / smoothed variants.
-    equalized_raw: Vec<(f32, f32)>,
-    equalized_smoothed: Vec<(f32, f32)>,
-    /// The target the correction aims for.
-    target: Vec<(f32, f32)>,
-}
-
-/// Parse AutoEq's per-profile CSV by header name (columns vary by vintage).
-fn parse_curves_csv(content: &str) -> CurveData {
-    let mut lines = content.lines();
-    let Some(header) = lines.next() else {
-        return CurveData::default();
-    };
-    let cols: Vec<&str> = header.split(',').map(|c| c.trim()).collect();
-    let idx = |name: &str| cols.iter().position(|c| c.eq_ignore_ascii_case(name));
-    let (Some(fi), Some(ri)) = (idx("frequency"), idx("raw")) else {
-        return CurveData::default();
-    };
-    let ti = idx("target");
-    let ei = idx("equalization");
-    let si = idx("smoothed");
-    let eri = idx("equalized_raw");
-    let esi = idx("equalized_smoothed");
-    let mut out = CurveData::default();
-    let cell = |cells: &[&str], i: Option<usize>| -> Option<f32> {
-        i.and_then(|i| cells.get(i).and_then(|v| v.trim().parse::<f32>().ok()))
-    };
-    for line in lines {
-        let cells: Vec<&str> = line.split(',').collect();
-        let Some(f) = cells.get(fi).and_then(|v| v.trim().parse::<f32>().ok()) else {
-            continue;
-        };
-        if let Some(v) = cell(&cells, Some(ri)) {
-            out.raw.push((f, v));
-        }
-        if let Some(v) = cell(&cells, ti) {
-            out.target.push((f, v));
-        }
-        if let Some(v) = cell(&cells, ei) {
-            out.eq.push((f, v));
-        }
-        if let Some(v) = cell(&cells, si) {
-            out.smoothed.push((f, v));
-        }
-        if let Some(v) = cell(&cells, eri) {
-            out.equalized_raw.push((f, v));
-        }
-        if let Some(v) = cell(&cells, esi) {
-            out.equalized_smoothed.push((f, v));
-        }
-    }
-    out
-}
-
-/// Linear interpolation in log-frequency space over ascending (hz, dB) points.
-fn interp_log(pts: &[(f32, f32)], f: f32) -> Option<f32> {
-    if pts.len() < 2 || f < pts[0].0 || f > pts[pts.len() - 1].0 {
-        return None;
-    }
-    let i = pts.partition_point(|p| p.0 <= f).min(pts.len() - 1);
-    let (f0, g0) = pts[i - 1];
-    let (f1, g1) = pts[i];
-    if f1 <= f0 {
-        return Some(g0);
-    }
-    let t = (f.ln() - f0.ln()) / (f1.ln() - f0.ln());
-    Some(g0 + t * (g1 - g0))
-}
-
-/// Measure an impulse response's magnitude at log-spaced frequencies by
-/// direct DFT. Returns (points, peak_gain_db).
-fn compute_ir_response(path: &std::path::Path, fs: u32) -> anyhow::Result<(Vec<(f32, f32)>, f32)> {
-    let mut reader = hound::WavReader::open(path)?;
-    let spec = reader.spec();
-    let channels = spec.channels.max(1) as usize;
-    let taps: Vec<f64> = match spec.sample_format {
-        hound::SampleFormat::Float => reader
-            .samples::<f32>()
-            .step_by(channels)
-            .map(|s| s.map(|v| v as f64))
-            .collect::<Result<_, _>>()?,
-        hound::SampleFormat::Int => {
-            let scale = (1i64 << (spec.bits_per_sample - 1)) as f64;
-            reader
-                .samples::<i32>()
-                .step_by(channels)
-                .map(|s| s.map(|v| v as f64 / scale))
-                .collect::<Result<_, _>>()?
-        }
-    };
-    if taps.is_empty() {
-        anyhow::bail!("IR has no samples");
-    }
-
-    const N: usize = 240;
-    let fmin = 20.0f64;
-    let fmax = (fs as f64 * 0.47).min(20000.0);
-    let mut points = Vec::with_capacity(N + 1);
-    let mut peak = f32::MIN;
-    for i in 0..=N {
-        let f = fmin * (fmax / fmin).powf(i as f64 / N as f64);
-        let w = 2.0 * std::f64::consts::PI * f / fs as f64;
-        let (mut re, mut im) = (0.0f64, 0.0f64);
-        // Recurrence for cos/sin(w*n) avoids N*taps trig calls.
-        let (cw, sw) = (w.cos(), w.sin());
-        let (mut c, mut s) = (1.0f64, 0.0f64);
-        for &h in &taps {
-            re += h * c;
-            im -= h * s;
-            let c2 = c * cw - s * sw;
-            s = c * sw + s * cw;
-            c = c2;
-        }
-        let db = 20.0 * (re * re + im * im).sqrt().max(1e-12).log10();
-        let db = db as f32;
-        peak = peak.max(db);
-        points.push((f as f32, db));
-    }
-    Ok((points, peak))
-}
-
 /// Curves for the assigned profile: the realized correction (measured from
 /// the actual convolver IR when in convolution mode), plus raw/smoothed
 /// measurement and target from AutoEq's CSV (downloaded on demand).
@@ -568,13 +402,10 @@ async fn get_curve(app: AppHandle, device_guid: String) -> CmdResult<CurveData> 
         let shared = app.state::<Shared>();
         let st = shared.state.lock().unwrap();
         let profile = st
-            .assignments
-            .iter()
-            .find(|(g, _)| g.eq_ignore_ascii_case(&device_guid))
-            .map(|(_, p)| p)
+            .profile(&device_guid)
             .ok_or("No profile assigned to this device")?;
         (
-            eapo::sanitize_key(&profile.source, &profile.name),
+            profiles::sanitize_key(&profile.source, &profile.name),
             profile.source.clone(),
             profile.form.clone(),
             profile.name.clone(),
@@ -582,7 +413,7 @@ async fn get_curve(app: AppHandle, device_guid: String) -> CmdResult<CurveData> 
     };
     let profile_dir = eapo::profiles_dir(&config_dir).join(&key);
 
-    let csv_path = profile_dir.join("curves.csv");
+    let csv_path = profile_dir.join(CURVES_FILE);
     if !csv_path.is_file() && source != CUSTOM_SOURCE {
         // Profile predates CSV support (or download failed at apply time).
         if let Ok(bytes) = autoeq::download_curves_csv(&source, &form, &name).await {
@@ -591,7 +422,7 @@ async fn get_curve(app: AppHandle, device_guid: String) -> CmdResult<CurveData> 
     }
 
     let mut data = fs::read_to_string(&csv_path)
-        .map(|c| parse_curves_csv(&c))
+        .map(|c| curves::parse_curves_csv(&c))
         .unwrap_or_default();
 
     // Realized correction: measured from the actual convolver IR. The CSV's
@@ -606,40 +437,17 @@ async fn get_curve(app: AppHandle, device_guid: String) -> CmdResult<CurveData> 
                 .find(|d| d.guid.eq_ignore_ascii_case(&device_guid))
         })
         .map(|d| d.sample_rate);
-    let ir_name = match rate {
-        Some(44100) => Some(("minphase_44100.wav", 44100u32)),
-        Some(48000) => Some(("minphase_48000.wav", 48000u32)),
-        _ => None,
-    };
-    if let Some((name, fs_rate)) = ir_name {
+    let ir = rate.and_then(|r| profiles::ir_file(r).map(|name| (name, r)));
+    if let Some((name, fs_rate)) = ir {
         let p = profile_dir.join(name);
         if p.is_file() {
-            let measured =
-                tauri::async_runtime::spawn_blocking(move || compute_ir_response(&p, fs_rate))
-                    .await
-                    .map_err(err_str)?;
+            let measured = tauri::async_runtime::spawn_blocking(move || {
+                curves::compute_ir_response(&p, fs_rate)
+            })
+            .await
+            .map_err(err_str)?;
             match measured {
-                Ok((points, peak)) => {
-                    // The IR is peak-normalized (unity max gain), which shifts
-                    // the whole curve down by its maximum boost. Level-align
-                    // to the ideal equalization curve for shape comparison;
-                    // fall back to peak-normalization when no CSV data.
-                    let mut diffs: Vec<f32> = points
-                        .iter()
-                        .filter_map(|&(f, g)| interp_log(&csv_eq, f).map(|ideal| g - ideal))
-                        .collect();
-                    let offset = if diffs.is_empty() {
-                        peak
-                    } else {
-                        diffs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-                        diffs[diffs.len() / 2]
-                    };
-                    data.eq = points.into_iter().map(|(f, g)| (f, g - offset)).collect();
-                    // The IR's overall insertion gain relative to the ideal
-                    // curve — effectively its built-in anti-clipping preamp.
-                    data.ir_preamp_db = offset;
-                    data.eq_source = "convolver".into();
-                }
+                Ok((points, peak)) => data.set_measured_eq(&csv_eq, points, peak),
                 Err(e) => eprintln!("IR analysis failed: {}", e),
             }
         }
@@ -662,14 +470,9 @@ fn set_bass_shelf(
     {
         let shared = app.state::<Shared>();
         let mut st = shared.state.lock().unwrap();
-        let profile = st
-            .assignments
-            .iter_mut()
-            .find(|(g, _)| g.eq_ignore_ascii_case(&device_guid))
-            .map(|(_, p)| p)
-            .ok_or("No profile assigned to this device")?;
-        profile.bass_gain_db = gain_db.clamp(-12.0, 12.0);
-        profile.bass_fc = fc.clamp(50.0, 350.0);
+        if !st.set_bass_shelf(&device_guid, gain_db, fc) {
+            return Err("No profile assigned to this device".into());
+        }
         state::save(&app_data_dir(&app)?, &st).map_err(err_str)?;
     }
     regenerate(&app)?;
@@ -678,11 +481,10 @@ fn set_bass_shelf(
 
 #[tauri::command]
 fn set_headroom(app: AppHandle, db: f32) -> CmdResult<AppStatus> {
-    let clamped = db.clamp(-24.0, 0.0);
     {
         let shared = app.state::<Shared>();
         let mut st = shared.state.lock().unwrap();
-        st.headroom_db = clamped;
+        st.set_headroom(db);
         state::save(&app_data_dir(&app)?, &st).map_err(err_str)?;
     }
     regenerate(&app)?;
@@ -720,6 +522,48 @@ fn setup_eapo_include(app: AppHandle) -> CmdResult<AppStatus> {
         .ok_or("Equalizer APO is not installed")?;
     eapo::ensure_include(&config_dir).map_err(err_str)?;
     regenerate(&app)?;
+    build_status(&app)
+}
+
+/// Remember that the user wants to keep the other EQ with these lines.
+fn save_kept_other_eq(app: &AppHandle, lines: Vec<String>) -> Result<(), String> {
+    let shared = app.state::<Shared>();
+    let mut st = shared.state.lock().unwrap();
+    st.kept_other_eq = lines;
+    state::save(&app_data_dir(app)?, &st).map_err(err_str)
+}
+
+#[tauri::command]
+fn keep_other_eq(app: AppHandle, lines: Vec<String>) -> CmdResult<AppStatus> {
+    save_kept_other_eq(&app, lines)?;
+    build_status(&app)
+}
+
+/// Turn off the other EQ in Equalizer APO. `lines` is what the user was shown,
+/// so that nothing else gets turned off.
+#[tauri::command]
+fn turn_off_other_eq(app: AppHandle, lines: Vec<String>) -> CmdResult<AppStatus> {
+    let eapo_status = eapo::detect();
+    let config_dir = eapo_status
+        .config_dir
+        .ok_or("Equalizer APO is not installed")?;
+    if eapo_status.other_eq.is_none_or(|eq| eq.lines != lines) {
+        return Err("Equalizer APO's setup has just changed, so nothing was turned off".into());
+    }
+    eapo::turn_off_other_eq(&config_dir).map_err(err_str)?;
+    save_kept_other_eq(&app, Vec::new())?;
+    build_status(&app)
+}
+
+#[tauri::command]
+fn turn_on_other_eq(app: AppHandle) -> CmdResult<AppStatus> {
+    let config_dir = eapo::detect()
+        .config_dir
+        .ok_or("Equalizer APO is not installed")?;
+    eapo::turn_on_other_eq(&config_dir).map_err(err_str)?;
+    // Turning it on is a choice to keep it.
+    let lines = eapo::detect().other_eq.map(|eq| eq.lines);
+    save_kept_other_eq(&app, lines.unwrap_or_default())?;
     build_status(&app)
 }
 
@@ -792,9 +636,9 @@ async fn self_heal(app: AppHandle) {
         return;
     }
     for profile in assignments {
-        let key = eapo::sanitize_key(&profile.source, &profile.name);
+        let key = profiles::sanitize_key(&profile.source, &profile.name);
         let dir = eapo::profiles_dir(&config_dir).join(&key);
-        if dir.join("minphase_44100.wav").is_file() || dir.join("minphase_48000.wav").is_file() {
+        if profiles::has_ir(&dir) {
             continue;
         }
         if profile.source == CUSTOM_SOURCE {
@@ -935,6 +779,9 @@ pub fn run() {
             get_curve,
             set_autostart,
             setup_eapo_include,
+            keep_other_eq,
+            turn_off_other_eq,
+            turn_on_other_eq,
             open_configurator,
         ])
         .run(tauri::generate_context!())

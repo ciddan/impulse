@@ -1,10 +1,20 @@
 import { invoke } from "@tauri-apps/api/core";
 
+/** EQ in Equalizer APO that isn't Impulse's, and works on top of it. */
+export interface OtherEq {
+	lines: string[];
+	/** The example a new Equalizer APO comes with, untouched. */
+	is_example: boolean;
+}
+
 export interface EapoStatus {
 	installed: boolean;
 	config_dir: string | null;
 	install_dir: string | null;
 	include_installed: boolean;
+	other_eq: OtherEq | null;
+	/** Impulse turned such EQ off, and can turn it back on. */
+	other_eq_off: boolean;
 }
 
 export interface AssignedProfile {
@@ -34,6 +44,8 @@ export interface OfflineAssignment {
 
 export interface AppStatus {
 	eapo: EapoStatus;
+	/** The user chose to keep the other EQ as it is now. */
+	other_eq_kept: boolean;
 	devices: DeviceView[];
 	offline_assignments: OfflineAssignment[];
 	master_enabled: boolean;
@@ -94,6 +106,11 @@ export const setCompensateShelf = (enabled: boolean) =>
 	invoke<AppStatus>("set_compensate_shelf", { enabled });
 export const setAutostart = (enabled: boolean) => invoke<boolean>("set_autostart", { enabled });
 export const setupEapoInclude = () => invoke<AppStatus>("setup_eapo_include");
+/** `lines` is what the user was shown, so nothing else gets kept or turned off. */
+export const keepOtherEq = (lines: string[]) => invoke<AppStatus>("keep_other_eq", { lines });
+export const turnOffOtherEq = (lines: string[]) =>
+	invoke<AppStatus>("turn_off_other_eq", { lines });
+export const turnOnOtherEq = () => invoke<AppStatus>("turn_on_other_eq");
 export const openConfigurator = () => invoke<void>("open_configurator");
 
 /** Group index entries by headphone name; sources sorted best-first. */

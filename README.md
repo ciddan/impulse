@@ -13,7 +13,9 @@ a playback device is a prerequisite (the Impulse installer offers to fetch it).
 
 Impulse manages its own file at `<EqualizerAPO>\config\Impulse\Impulse.txt`, pulled in via a
 single `Include:` line appended to `config.txt`. An existing Equalizer APO / Peace setup is
-left untouched.
+left untouched. If it changes the sound on top of your profile, Impulse tells you and offers to
+turn it off; that comments its lines out in `config.txt`, after saving a copy of the file, and
+can be undone from Impulse.
 
 Per device, Impulse writes a `Device:`-scoped section applying AutoEq's minimum-phase impulse
 response with `Convolution:`, plus an optional post-convolver bass shelf and a pre-gain
@@ -43,7 +45,10 @@ for a week.
 - Self-healing: a wiped Equalizer APO config is restored automatically on launch
 - Auto-updates from GitHub Releases (signed, via the Tauri updater)
 
-The app is Windows-only by design.
+This describes the Windows app. The Linux app is separate, built on PipeWire instead of
+Equalizer APO, and adds surround sound for films over headphones. It shares the AutoEq
+database, profiles and settings code with this one. To install it, see
+[Packages for Linux](packaging/linux/README.md).
 
 ## Development
 
@@ -69,24 +74,36 @@ Stack: Tauri v2 (Rust) + SvelteKit (Svelte 5, static adapter, SPA mode) + TypeSc
 | --- | --- |
 | Audio endpoint enumeration (WASAPI) | `src-tauri/src/devices.rs` |
 | Equalizer APO detection & config generation | `src-tauri/src/eapo.rs` |
-| AutoEq index & profile downloads | `src-tauri/src/autoeq.rs` |
-| Persisted state (`%APPDATA%`) | `src-tauri/src/state.rs` |
-| Commands, tray, updater, IR analysis | `src-tauri/src/lib.rs` |
+| Equalizer APO's own `config.txt` | `src-tauri/src/config_txt.rs` |
+| AutoEq index & profile downloads | `crates/impulse-core/src/autoeq.rs` |
+| Persisted state (`%APPDATA%`) | `crates/impulse-core/src/state.rs` |
+| IR analysis & response curves | `crates/impulse-core/src/curves.rs` |
+| Commands, tray, updater | `src-tauri/src/lib.rs` |
+| Linux app | `crates/impulse-linux` |
 | UI | `src/routes/+page.svelte`, `src/lib/Curve.svelte`, `src/lib/api.ts` |
 | Installer hook (Equalizer APO bootstrap) | `src-tauri/windows/hooks.nsh` |
-| Release workflow (tag → signed installer + `latest.json`) | `.github/workflows/release.yml` |
+| Release workflow (tag → signed installer + `latest.json`, Linux packages) | `.github/workflows/release.yml` |
+| Tests and builds for every push | `.github/workflows/ci.yml` |
+| Linux packages | `packaging/linux` |
 
 ### Releasing
 
 1. Add the repo secret `TAURI_SIGNING_PRIVATE_KEY` (contents of the private key generated with
    `pnpm tauri signer generate`; the public key lives in `tauri.conf.json`).
-2. Bump the version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, and
-   `package.json` (keep them aligned), commit, and push a `v*` tag.
+2. Bump the version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`,
+   both `crates/*/Cargo.toml` and `package.json` (keep them aligned), commit, and push
+   a `v*` tag.
 3. The workflow builds the NSIS installer, signs the updater artifact, and publishes a GitHub
-   Release with `latest.json`. Running apps pick the update up on next launch.
+   Release with `latest.json`. Running apps pick the update up on next launch. The Linux
+   packages are added to the same release (see `packaging/linux`); they don't update themselves.
 
 ## Roadmap
 
 - Standalone convolution engine (virtual audio device + WASAPI) to drop the Equalizer APO
   dependency entirely
 - Correction strength slider (requires generating minimum-phase FIRs locally)
+
+## License
+
+[MIT](LICENSE). The measured heads in `crates/impulse-core/heads` have
+[their own](crates/impulse-core/heads/README.md) (CC BY 4.0).
