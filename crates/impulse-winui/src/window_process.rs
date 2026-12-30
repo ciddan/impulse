@@ -75,6 +75,7 @@ impl WindowProcess {
             .stderr(Stdio::null())
             .spawn()
             .context("start the window")?;
+        let _ = unsafe { AllowSetForegroundWindow(child.id()) };
         let mut input = child.stdin.take().context("the window's input")?;
         let output = child.stdout.take().context("the window's output")?;
         self.child = Some(child);

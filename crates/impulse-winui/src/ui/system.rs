@@ -148,6 +148,15 @@ pub fn bring_to_front(window: isize) {
             let _ = ShowWindow(window, SW_RESTORE);
         }
         let _ = SetForegroundWindow(window);
+        if GetForegroundWindow() != window {
+            // Windows doesn't let a program take the keyboard from another one
+            // without a click, as after an update. But it may be seen: this
+            // puts the window above the others once, not for good.
+            let how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            for place in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                let _ = SetWindowPos(window, Some(place), 0, 0, 0, 0, how);
+            }
+        }
     }
 }
 

@@ -46,6 +46,25 @@ function Get-Running([string] $Option) {
 }
 function Get-Version { (Get-ItemProperty $uninstall).DisplayVersion }
 
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public class Front {
+    public struct Point { public int X, Y; }
+    public struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    // Whether nothing covers the middle of the window.
+    public static bool Is(IntPtr window) {
+        Rect r; uint own, seen;
+        if (!GetWindowRect(window, out r)) return false;
+        var middle = new Point { X = (r.Left + r.Right) / 2, Y = (r.Top + r.Bottom) / 2 };
+        GetWindowThreadProcessId(window, out own);
+        GetWindowThreadProcessId(WindowFromPoint(middle), out seen);
+        return own == seen;
+    }
+}
+'@
 $automation = [System.Windows.Automation.AutomationElement]
 function Find-Button([string] $Name) {
     $named = New-Object System.Windows.Automation.PropertyCondition $automation::NameProperty, $Name
@@ -114,6 +133,8 @@ function Test-Native([string] $Version) {
     Check "it is $Version" ((Get-Version) -eq $Version)
     $switch = Wait-For { Find-Button 'Equalization' } 30
     Check 'the window shows the settings' ($null -ne $switch)
+    $front = Wait-For { [Front]::Is((Get-Process -Id $window.ProcessId).MainWindowHandle) } 10
+    Check 'and is in front of the others' ([bool] $front)
     Save-Picture "native $Version"
     Test-Settings
     $missing = Get-Content "$program\files.txt" | Where-Object { -not (Test-Path "$program\$_") }
