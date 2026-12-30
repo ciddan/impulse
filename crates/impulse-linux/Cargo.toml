@@ -1,6 +1,6 @@
 [package]
 name = "impulse-linux"
-version = "1.1.0"
+version = "1.2.0"
 description = "Impulse for Linux: headphone EQ on PipeWire"
 authors = ["ciddan"]
 edition = "2021"

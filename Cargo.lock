@@ -1928,7 +1928,7 @@ dependencies = [
 
 [[package]]
 name = "impulse"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "impulse-core",
@@ -1949,7 +1949,7 @@ dependencies = [
 
 [[package]]
 name = "impulse-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "hound",
@@ -1960,7 +1960,7 @@ dependencies = [
 
 [[package]]
 name = "impulse-linux"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "hound",
@@ -1974,7 +1974,7 @@ dependencies = [
 
 [[package]]
 name = "impulse-windows"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1993,7 +1993,7 @@ dependencies = [
 
 [[package]]
 name = "impulse-winui"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "impulse-core",

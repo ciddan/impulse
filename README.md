@@ -39,11 +39,12 @@ for a week.
 - Bass shelf (post-convolver) with automatic pre-gain compensation so boosts can never clip
 - Custom convolver WAVs — bring your own impulse response, at any sample rate; it gets the
   same measured-response chart, bass shelf, and gain handling
-- Native Windows 11 look: Mica backdrop (solid fallback pre-Win11 or with transparency
-  effects disabled), Fluent controls, system accent color, light/dark theme
+- Native Windows controls (WinUI 3): Mica backdrop (solid without Windows 11 or transparency
+  effects), system accent color, light, dark and contrast themes, keyboard and screen reader
+- Small when it isn't used: the window is a process of its own, which ends when it closes
 - Master EQ on/off from the window or the system tray; close-to-tray; start-with-Windows
 - Self-healing: a wiped Equalizer APO config is restored automatically on launch
-- Auto-updates from GitHub Releases (signed, via the Tauri updater)
+- Updates from GitHub Releases, signed, and installed only when you say so
 
 This describes the Windows app. The Linux app is separate, built on PipeWire instead of
 Equalizer APO, and adds surround sound for films over headphones. It shares the AutoEq
@@ -59,16 +60,18 @@ mechanism.
 ```sh
 pnpm install
 git config core.hooksPath .githooks   # one-time: enable the pre-commit hook
-pnpm tauri dev    # run the app with hot reload
-pnpm tauri build  # produce the NSIS installer + updater artifacts
-pnpm run check    # svelte-check / TypeScript
-pnpm run lint     # oxlint
-pnpm run format   # oxfmt (tabs, double quotes; .svelte files not covered)
+cargo run -p impulse-winui --features bundled   # run the app; quit the installed one first
+cargo test -p impulse-core -p impulse-windows -p impulse-winui
+node packaging/windows/package.mjs              # make the installer
 ```
 
 The pre-commit hook runs oxlint, `oxfmt --check`, and `cargo fmt --check`.
 
-Stack: Tauri v2 (Rust) + SvelteKit (Svelte 5, static adapter, SPA mode) + TypeScript.
+The app is Rust. `windows-reactor` puts WinUI 3 on the screen, and Tauri's installer builder
+makes the installer. That's what Node.js and pnpm are for.
+
+The Windows app up to 1.1.0 had a web page for a window, made with Tauri and Svelte. It is
+still in `src-tauri` and `src`, and goes once the native one has proved itself.
 
 | Area | Where |
 | --- | --- |
@@ -82,12 +85,11 @@ Stack: Tauri v2 (Rust) + SvelteKit (Svelte 5, static adapter, SPA mode) + TypeSc
 | Settings, and everything the Windows app can do | `crates/impulse-windows/src/engine.rs` |
 | Impulse responses for other sample rates | `crates/impulse-windows/src/irs.rs` |
 | Hearing about device changes, start with Windows | `crates/impulse-windows/src/device_watch.rs`, `autostart.rs` |
-| Window, tray, updater | `src-tauri/src/lib.rs` |
-| The native Windows app that will replace it | `crates/impulse-winui` |
+| Finding and checking updates | `crates/impulse-windows/src/updates.rs` |
+| Tray icon, and the work behind the window | `crates/impulse-winui/src/tray.rs`, `worker.rs` |
+| Window | `crates/impulse-winui/src/ui` |
 | Linux app | `crates/impulse-linux` |
-| UI | `src/routes/+page.svelte`, `src/lib/Curve.svelte`, `src/lib/api.ts` |
-| Installer hook (Equalizer APO bootstrap) | `src-tauri/windows/hooks.nsh` |
-| The native app's installer, and a rehearsal of the update from 1.1.0 | `packaging/windows` |
+| Windows installer, and a rehearsal of the update from 1.1.0 | `packaging/windows` |
 | Release workflow (tag → signed installer + `latest.json`, Linux packages) | `.github/workflows/release.yml` |
 | Tests and builds for every push | `.github/workflows/ci.yml` |
 | Linux packages | `packaging/linux` |
@@ -99,14 +101,15 @@ Stack: Tauri v2 (Rust) + SvelteKit (Svelte 5, static adapter, SPA mode) + TypeSc
 2. Bump the version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`,
    all `crates/*/Cargo.toml` and `package.json` (keep them aligned), commit, and push
    a `v*` tag.
-3. The workflow builds and signs the installer of the native Windows app, rehearses the update
+3. The workflow builds and signs the installer of the Windows app, rehearses the update
    from 1.1.0 to it, builds the Linux packages, and then publishes a GitHub Release with
-   `latest.json`. Running apps see the update at the next start, and the native app within a
-   day. A tag with a `-`, like `v2.0.0-beta.1`, becomes a pre-release, which apps don't look
-   at. The Linux packages (see `packaging/linux`) don't update themselves.
+   `latest.json`. Running apps see the update within a day, and 1.1.0 at its next start.
+   A tag with a `-`, like `v1.3.0-beta.1`, becomes a pre-release, which apps don't look at.
+   The Linux packages (see `packaging/linux`) don't update themselves.
 
 ## Roadmap
 
+- 2.0.0: surround sound over headphones on Windows too, as the Linux app has it
 - Standalone convolution engine (virtual audio device + WASAPI) to drop the Equalizer APO
   dependency entirely
 - Correction strength slider (requires generating minimum-phase FIRs locally)

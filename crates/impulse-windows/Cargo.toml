@@ -1,6 +1,6 @@
 [package]
 name = "impulse-windows"
-version = "1.1.0"
+version = "1.2.0"
 description = "What Impulse does on Windows, without a user interface: devices, Equalizer APO and settings"
 authors = ["ciddan"]
 edition = "2021"
