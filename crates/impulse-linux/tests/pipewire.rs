@@ -41,10 +41,6 @@ fn expect(what: &str, second: &[[f64; 2]], wanted: impl Fn(f64) -> f64, right_db
 
 #[test]
 fn headphone_eq_on_a_private_pipewire() {
-    despite_gaps(play_and_measure);
-}
-
-fn play_and_measure() {
     if !tools_present() {
         return;
     }
@@ -93,9 +89,10 @@ fn play_and_measure() {
     );
     sleep(Duration::from_millis(600));
     let mut tape = Tape::start(&mut running, &dir, "fake_a");
+    tape.follow_player();
     let step = |engine: &mut Engine, tape: &mut Tape, s: &Settings| {
         engine.apply(s).unwrap();
-        tape.mark();
+        tape.measure();
     };
     step(&mut engine, &mut tape, &settings);
     let filters = Snapshot::now().unwrap().filters();

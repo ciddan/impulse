@@ -78,10 +78,6 @@ fn film(file: &Path, positions: &[Option<Place>]) {
 
 #[test]
 fn every_channel_is_heard_where_it_belongs() {
-    despite_gaps(play_and_measure);
-}
-
-fn play_and_measure() {
     if !tools_present() || rate() != 48000 {
         return;
     }
@@ -126,11 +122,12 @@ fn play_and_measure() {
     };
     play(&mut running, "71", "FL,FR,FC,LFE,RL,RR,SL,SR");
     let mut tape = Tape::start(&mut running, &dir, "fake_a");
+    tape.follow_player();
 
-    tape.mark();
+    tape.measure();
     let change = |engine: &mut Engine, tape: &mut Tape, s: &Settings| {
         engine.apply(s).unwrap();
-        tape.mark();
+        tape.measure();
     };
     settings.space.room_bass = false;
     change(&mut engine, &mut tape, &settings);
@@ -150,12 +147,14 @@ fn play_and_measure() {
     let film = running.0.remove(running.0.len() - 2);
     drop(Running(vec![film]));
     play(&mut running, "51", "FL,FR,FC,LFE,RL,RR");
-    tape.mark();
+    tape.follow_player();
+    tape.measure();
     // Most 5.1 films call their surround channels side, not rear.
     let film = running.0.pop().unwrap();
     drop(Running(vec![film]));
     play(&mut running, "51", "FL,FR,FC,LFE,SL,SR");
-    tape.mark();
+    tape.follow_player();
+    tape.measure();
     // Surround off: the film is mixed down by PipeWire and goes to the EQ.
     settings.surround = false;
     change(&mut engine, &mut tape, &settings);

@@ -55,10 +55,6 @@ fn db(gain: f64) -> f64 {
 
 #[test]
 fn nothing_clips_and_the_rest_is_left_alone() {
-    despite_gaps(play_and_measure);
-}
-
-fn play_and_measure() {
     if !tools_present() {
         return;
     }
@@ -67,9 +63,9 @@ fn play_and_measure() {
     let mut running = private_pipewire(&dir);
     let dir = dir.canonicalize().unwrap();
     let data = dir.join("data");
-    let deep = write(&dir, "deep.wav", 10, |_, t| 6.0 * sine(DEEP, t));
+    let deep = write(&dir, "deep.wav", 20, |_, t| 6.0 * sine(DEEP, t));
     // Explosions of 0.3 s out of nowhere, and then only the quiet tone.
-    let bursts = write(&dir, "bursts.wav", 12, |n, t| {
+    let bursts = write(&dir, "bursts.wav", 20, |n, t| {
         let loud = t < 3.0 && t % 0.7 < 0.3;
         let explosion = if loud {
             4.0 * sine(31, t) + 6.0 * noise(n)
@@ -95,19 +91,22 @@ fn play_and_measure() {
     };
     let player = play(&mut running, &deep);
     let mut tape = Tape::start(&mut running, &dir, "fake_a");
+    tape.follow_player();
     for limiter in [true, false, true] {
         settings.limiter = limiter;
         engine.apply(&settings).unwrap();
-        tape.mark();
+        tape.measure();
     }
     let live_until = tape.now();
     running.0[player].kill().unwrap();
     sleep(Duration::from_millis(1000));
     let bursts_from = tape.now();
     play(&mut running, &bursts);
-    for _ in 0..4 {
+    tape.follow_player();
+    for _ in 0..3 {
         tape.mark();
     }
+    tape.measure();
     let same = Snapshot::now().unwrap().filters();
     assert_eq!(filters, same, "the switch must not restart the filter");
     let tape = tape.stop(&mut running);

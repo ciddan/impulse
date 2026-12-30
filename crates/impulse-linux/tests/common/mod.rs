@@ -3,7 +3,8 @@
 
 use std::f64::consts::TAU;
 use std::fs;
-use std::panic::{catch_unwind, panic_any, resume_unwind};
+use std::io::{Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
@@ -52,24 +53,6 @@ pub fn tools_present() -> bool {
         }
     }
     true
-}
-
-/// What a test panics with when the sound it recorded has a gap.
-struct Gap;
-
-/// Run a test again when the sound had a gap, which happens when the computer is
-/// too busy to keep up, as in CI. If every try has one, it's not the computer.
-pub fn despite_gaps(test: fn()) {
-    for tries_left in (0..3).rev() {
-        match catch_unwind(test) {
-            Ok(()) => return,
-            Err(e) if e.is::<Gap>() && tries_left > 0 => {
-                println!("The sound had a gap. Trying again.");
-            }
-            Err(e) if e.is::<Gap>() => panic!("the sound had a gap every time"),
-            Err(e) => resume_unwind(e),
-        }
-    }
 }
 
 /// Processes that end with the test.
@@ -256,12 +239,27 @@ pub fn tone(x: &[f64], f: u32) -> f64 {
 }
 
 /// Records what reaches an output while a test changes things.
+///
+/// A busy computer, as in CI, sometimes makes the player or the recorder skip. To
+/// tell that from a mistake in Impulse, the sound can also be recorded straight from
+/// the player, before Impulse gets it: see `follow_player`.
 pub struct Tape {
     file: PathBuf,
     started: Instant,
     pid: u32,
-    marks: Vec<f64>,
+    marks: Vec<Mark>,
 }
+
+/// A moment on the clock, and how much was recorded by then.
+#[derive(Clone, Copy)]
+struct Mark {
+    time: f64,
+    frame: usize,
+}
+
+/// Left, right, and the sound straight from the player.
+const TRACKS: usize = 3;
+const FRAME_BYTES: u64 = 4 * TRACKS as u64;
 
 impl Tape {
     pub fn start(running: &mut Running, dir: &Path, output: &str) -> Self {
@@ -274,7 +272,9 @@ impl Tape {
             "--rate",
             &rate,
             "--channels",
-            "2",
+            "3",
+            "--channel-map",
+            "FL,FR,FC",
             "--format",
             "f32",
             "-P",
@@ -285,11 +285,10 @@ impl Tape {
         let pid = running.0.last().unwrap().id();
         sleep(Duration::from_millis(500));
         for ch in ["FL", "FR"] {
-            let ok = Command::new("pw-link")
-                .args([format!("{output}:monitor_{ch}"), format!("tape:input_{ch}")])
-                .status()
-                .unwrap();
-            assert!(ok.success(), "couldn't listen to the fake output");
+            link(
+                &format!("{output}:monitor_{ch}"),
+                &format!("tape:input_{ch}"),
+            );
         }
         Self {
             file,
@@ -299,6 +298,12 @@ impl Tape {
         }
     }
 
+    /// Notice it when the sound skips, from now on. The player has to be the only
+    /// one, and its first channel may only have tones that are multiples of 10 Hz.
+    pub fn follow_player(&self) {
+        link("pw-cat:output_FL", "tape:input_FC");
+    }
+
     pub fn now(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
     }
@@ -306,7 +311,68 @@ impl Tape {
     /// Give the last change 1.7 s. Its last second is measured afterwards.
     pub fn mark(&mut self) {
         sleep(Duration::from_millis(1700));
-        self.marks.push(self.now());
+        self.marks.push(Mark {
+            time: self.now(),
+            frame: self.recorded(),
+        });
+    }
+
+    /// Like `mark`, but when the sound skipped, that second is measured again.
+    pub fn measure(&mut self) {
+        for _ in 0..5 {
+            self.mark();
+            // Also a bit before the second itself: a room makes a skip last longer.
+            let played = self.played_lately(rate() as usize * 14 / 10);
+            if loudest(&played) == 0.0 {
+                // PipeWire gives a player new ports when it has to play to
+                // something with other channels.
+                println!("Lost the player. Following it again.");
+                self.follow_player();
+            } else if skips(&played).is_empty() {
+                return;
+            } else {
+                println!("The sound skipped. Measuring that second again.");
+            }
+            self.marks.pop();
+        }
+        panic!("the sound skipped every time: this computer is too busy");
+    }
+
+    /// Where the samples start in the file.
+    fn header(&self) -> u64 {
+        let mut start = Vec::new();
+        let file = fs::File::open(&self.file).unwrap();
+        file.take(4096).read_to_end(&mut start).unwrap();
+        let mut at = 12;
+        while &start[at..at + 4] != b"data" {
+            let size = start[at + 4..at + 8].try_into().unwrap();
+            at += 8 + u32::from_le_bytes(size) as usize;
+        }
+        at as u64 + 8
+    }
+
+    /// How many frames are in the file so far.
+    fn recorded(&self) -> usize {
+        let bytes = fs::metadata(&self.file).unwrap().len();
+        ((bytes - self.header()) / FRAME_BYTES) as usize
+    }
+
+    /// The end of what came straight from the player, up to the last mark.
+    fn played_lately(&self, frames: usize) -> Vec<f64> {
+        let from = self.marks.last().unwrap().frame - frames;
+        let mut file = fs::File::open(&self.file).unwrap();
+        let start = self.header() + from as u64 * FRAME_BYTES;
+        file.seek(SeekFrom::Start(start)).unwrap();
+        let mut bytes = vec![0; frames * FRAME_BYTES as usize];
+        file.read_exact(&mut bytes).unwrap();
+        let samples = bytes.as_chunks::<4>().0.iter();
+        let samples: Vec<f64> = samples.map(|b| f32::from_le_bytes(*b) as f64).collect();
+        samples
+            .as_chunks::<TRACKS>()
+            .0
+            .iter()
+            .map(|f| f[2])
+            .collect()
     }
 
     pub fn stop(self, running: &mut Running) -> Recorded {
@@ -318,62 +384,101 @@ impl Tape {
         child.wait().unwrap();
         let mut wav = hound::WavReader::open(&self.file).unwrap();
         let samples: Vec<f64> = wav.samples::<f32>().map(|s| s.unwrap() as f64).collect();
+        let tracks = samples.as_chunks::<TRACKS>().0;
+        let played: Vec<f64> = tracks.iter().map(|f| f[2]).collect();
         Recorded {
-            frames: samples.as_chunks::<2>().0.to_vec(),
-            total,
+            frames: tracks.iter().map(|f| [f[0], f[1]]).collect(),
+            skips: skips(&played),
+            end: Mark {
+                time: total,
+                frame: tracks.len(),
+            },
             marks: self.marks,
         }
     }
 }
 
+fn link(from: &str, to: &str) {
+    let ok = Command::new("pw-link").args([from, to]).status().unwrap();
+    assert!(ok.success(), "couldn't record {from}");
+}
+
+fn loudest(x: &[f64]) -> f64 {
+    x.iter().fold(0.0, |m, v| m.max(v.abs()))
+}
+
+/// Where a sound skipped, with some room around it for what a skip leaves behind.
+/// Its tones are multiples of 10 Hz, so it repeats every tenth of a second, except
+/// across a skip. That is also where the sound starts or stops.
+fn skips(played: &[f64]) -> Vec<Range<usize>> {
+    let tenth = rate() as usize / 10;
+    let differs = loudest(played) * 1e-3;
+    let mut found: Vec<Range<usize>> = Vec::new();
+    for (n, (a, b)) in played.iter().zip(played.iter().skip(tenth)).enumerate() {
+        if (a - b).abs() > differs {
+            // The skip itself is at most a tenth later.
+            let end = n + 3 * tenth;
+            match found.last_mut() {
+                Some(last) if n <= last.end => last.end = end,
+                _ => found.push(n..end),
+            }
+        }
+    }
+    found
+}
+
 pub struct Recorded {
     frames: Vec<[f64; 2]>,
-    total: f64,
-    marks: Vec<f64>,
+    skips: Vec<Range<usize>>,
+    marks: Vec<Mark>,
+    end: Mark,
 }
 
 impl Recorded {
-    /// The recording's end lines up with the clock.
+    /// Counted back from the first mark after it, or else from the end, so that
+    /// what is lost in a skip only matters nearby.
     fn at(&self, t: f64) -> usize {
-        (self.frames.len() as f64 - (self.total - t) * rate() as f64) as usize
+        let next = self.marks.iter().find(|m| m.time >= t);
+        let next = next.unwrap_or(&self.end);
+        (next.frame as f64 - (next.time - t) * rate() as f64) as usize
     }
 
-    /// The last second before a mark. The tones in it have to be multiples of
-    /// 10 Hz, so that they repeat every tenth of a second. After a gap they don't.
+    /// The last second before a mark.
     pub fn second(&self, mark: usize) -> &[[f64; 2]] {
-        let tenth = rate() as usize / 10;
-        let end = self.at(self.marks[mark]) - tenth;
-        let second = &self.frames[end - rate() as usize..end];
-        let peak = second.iter().fold(0.0f64, |m, s| m.max(s[0].abs()));
-        let repeats = |(a, b): (&[f64; 2], &[f64; 2])| (a[0] - b[0]).abs() <= peak * 1e-3;
-        if !second.iter().zip(&second[tenth..]).all(repeats) {
-            panic_any(Gap);
-        }
-        second
+        let end = self.marks[mark].frame - rate() as usize / 10;
+        &self.frames[end - rate() as usize..end]
     }
 
     pub fn mark(&self, n: usize) -> f64 {
-        self.marks[n]
+        self.marks[n].time
     }
 
-    fn left(&self, from: f64, to: f64) -> Vec<f64> {
-        let part = &self.frames[self.at(from)..self.at(to)];
-        part.iter().map(|s| s[0]).collect()
+    fn left(&self, part: Range<usize>) -> Vec<f64> {
+        self.frames[part].iter().map(|s| s[0]).collect()
     }
 
     pub fn peak(&self, from: f64, to: f64) -> f64 {
-        let left = self.left(from, to);
-        left.iter().fold(0.0, |m, v| m.max(v.abs()))
+        loudest(&self.left(self.at(from)..self.at(to)))
     }
 
-    /// What a click leaves behind, in a part that has sound all the time. A gap
-    /// clicks too, and is completely silent.
+    /// What a click leaves behind. A skip clicks too, so those moments are left out.
     pub fn treble_peak(&self, from: f64, to: f64) -> f64 {
-        let left = self.left(from, to);
-        if left.windows(64).any(|w| w.iter().all(|v| *v == 0.0)) {
-            panic_any(Gap);
+        let (from, to) = (self.at(from), self.at(to));
+        let mut parts = Vec::new();
+        let mut start = from;
+        for skip in self.skips.iter().filter(|s| s.end > from && s.start < to) {
+            if skip.start > start {
+                parts.push(start..skip.start);
+            }
+            start = skip.end;
         }
-        treble_peak(&left)
+        if start < to {
+            parts.push(start..to);
+        }
+        let checked: usize = parts.iter().map(|p| p.len()).sum();
+        assert!(checked * 2 > to - from, "too many skips to hear clicks");
+        let peaks = parts.into_iter().map(|p| treble_peak(&self.left(p)));
+        peaks.fold(0.0, f64::max)
     }
 }
 
