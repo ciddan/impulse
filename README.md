@@ -88,7 +88,7 @@ Stack: Tauri v2 (Rust) + SvelteKit (Svelte 5, static adapter, SPA mode) + TypeSc
 1. Add the repo secret `TAURI_SIGNING_PRIVATE_KEY` (contents of the private key generated with
    `pnpm tauri signer generate`; the public key lives in `tauri.conf.json`).
 2. Bump the version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`,
-   `crates/impulse-linux/Cargo.toml` and `package.json` (keep them aligned), commit, and push
+   both `crates/*/Cargo.toml` and `package.json` (keep them aligned), commit, and push
    a `v*` tag.
 3. The workflow builds the NSIS installer, signs the updater artifact, and publishes a GitHub
    Release with `latest.json`. Running apps pick the update up on next launch. The Linux

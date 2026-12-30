@@ -1,6 +1,6 @@
 [package]
 name = "impulse-core"
-version = "1.0.0"
+version = "1.1.0"
 description = "Platform-independent parts of Impulse: AutoEq, profiles, curves and gain"
 authors = ["ciddan"]
 edition = "2021"
