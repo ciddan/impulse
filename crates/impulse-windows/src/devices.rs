@@ -22,7 +22,7 @@ pub struct AudioDevice {
     pub is_default: bool,
 }
 
-fn ensure_com() {
+pub(crate) fn ensure_com() {
     // Idempotent per thread; S_FALSE / RPC_E_CHANGED_MODE are fine to ignore here.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);

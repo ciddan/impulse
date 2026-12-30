@@ -1,7 +1,9 @@
 //! What Impulse does on Windows, without a user interface: finding devices,
 //! writing Equalizer APO's config, and keeping the settings.
 
+pub mod autostart;
 pub mod config_txt;
+pub mod device_watch;
 pub mod devices;
 pub mod eapo;
 pub mod engine;

@@ -51,7 +51,7 @@ jobs:
         with:
           save-if: ${{ startsWith(github.ref, 'refs/heads/') }}
       - run: pnpm install --frozen-lockfile
-      - run: cargo test --locked -p impulse-core -p impulse-windows -p impulse
+      - run: cargo test --locked -p impulse-core -p impulse-windows -p impulse-winui -p impulse
       # Without the installer, which needs the key that signs updates.
       - run: pnpm tauri build --no-bundle
 

@@ -59,6 +59,11 @@ pub fn detect() -> EapoStatus {
             .map(|p| format!("{}\\config", p.trim_end_matches('\\')))
     });
 
+    status_of(install_dir, config_dir)
+}
+
+/// What Equalizer APO's config folder says, if it's there.
+pub fn status_of(install_dir: Option<String>, config_dir: Option<String>) -> EapoStatus {
     let config_dir = config_dir.filter(|p| Path::new(p).is_dir());
     let config = config_dir
         .as_deref()
@@ -185,7 +190,8 @@ pub fn turn_on_other_eq(config_dir: &str) -> Result<()> {
     change_config_txt(config_dir, ConfigTxt::turn_on_other_eq)
 }
 
-/// Regenerate the managed file, which EAPO hot-reloads.
+/// Regenerate the managed file, which EAPO hot-reloads. When nothing in it
+/// changes it isn't written, so that EAPO has nothing to reload.
 pub fn write_managed_config(
     config_dir: &str,
     enabled: bool,
@@ -194,8 +200,11 @@ pub fn write_managed_config(
     let dir = managed_dir(config_dir);
     fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
     let file = dir.join(MANAGED_FILE);
-    fs::write(&file, managed_config::render(enabled, sections))
-        .with_context(|| format!("write {}", file.display()))
+    let content = managed_config::render(enabled, sections);
+    if fs::read(&file).is_ok_and(|old| old == content.as_bytes()) {
+        return Ok(());
+    }
+    fs::write(&file, content).with_context(|| format!("write {}", file.display()))
 }
 
 /// Copy a profile's files into the EAPO config dir so audiodg can read them.

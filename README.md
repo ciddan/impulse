@@ -81,7 +81,9 @@ Stack: Tauri v2 (Rust) + SvelteKit (Svelte 5, static adapter, SPA mode) + TypeSc
 | IR analysis & response curves | `crates/impulse-core/src/curves.rs` |
 | Settings, and everything the Windows app can do | `crates/impulse-windows/src/engine.rs` |
 | Impulse responses for other sample rates | `crates/impulse-windows/src/irs.rs` |
+| Hearing about device changes, start with Windows | `crates/impulse-windows/src/device_watch.rs`, `autostart.rs` |
 | Window, tray, updater | `src-tauri/src/lib.rs` |
+| The native Windows app that will replace it (so far only its tray) | `crates/impulse-winui` |
 | Linux app | `crates/impulse-linux` |
 | UI | `src/routes/+page.svelte`, `src/lib/Curve.svelte`, `src/lib/api.ts` |
 | Installer hook (Equalizer APO bootstrap) | `src-tauri/windows/hooks.nsh` |

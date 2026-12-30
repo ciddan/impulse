@@ -12,12 +12,13 @@ use impulse_core::curves::{self, CurveData};
 use impulse_core::profiles::{self, CURVES_FILE, CUSTOM_SOURCE};
 use impulse_core::state::{self, AppState, AssignedProfile};
 
-use crate::{devices, eapo, irs, managed_config};
+use crate::devices::{self, AudioDevice};
+use crate::{eapo, irs, managed_config};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DeviceView {
     #[serde(flatten)]
-    pub device: devices::AudioDevice,
+    pub device: AudioDevice,
     pub apo_enabled: bool,
     pub assignment: Option<AssignedProfile>,
 }
@@ -46,14 +47,12 @@ pub struct Status {
 pub struct Engine {
     /// Where state.json and the headphone list are.
     data_dir: PathBuf,
+    /// Use this config folder, instead of the installed Equalizer APO's.
+    config_dir: Option<String>,
     state: Mutex<AppState>,
-}
-
-/// Equalizer APO's config folder, or an error saying it isn't there.
-fn config_dir() -> Result<String> {
-    eapo::detect()
-        .config_dir
-        .context("Equalizer APO is not installed")
+    /// Every device seen so far, as it was last. Held while the managed config
+    /// is written, so that an older version never replaces a newer one.
+    seen: Mutex<Vec<AudioDevice>>,
 }
 
 fn device_rate(guid: &str) -> Result<Option<u32>> {
@@ -66,8 +65,35 @@ fn device_rate(guid: &str) -> Result<Option<u32>> {
 impl Engine {
     /// Load the settings. This changes nothing yet: see `self_heal`.
     pub fn open(data_dir: PathBuf) -> Self {
-        let state = Mutex::new(state::load(&data_dir));
-        Self { data_dir, state }
+        Self {
+            state: Mutex::new(state::load(&data_dir)),
+            data_dir,
+            config_dir: None,
+            seen: Mutex::default(),
+        }
+    }
+
+    /// Like `open`, but with a folder that stands in for Equalizer APO's own.
+    /// For tests, which mustn't change what the user hears.
+    pub fn open_with_config_dir(data_dir: PathBuf, config_dir: String) -> Self {
+        Self {
+            config_dir: Some(config_dir),
+            ..Self::open(data_dir)
+        }
+    }
+
+    fn eapo(&self) -> eapo::EapoStatus {
+        match &self.config_dir {
+            Some(dir) => eapo::status_of(None, Some(dir.clone())),
+            None => eapo::detect(),
+        }
+    }
+
+    /// Equalizer APO's config folder, or an error saying it isn't there.
+    fn config_dir(&self) -> Result<String> {
+        self.eapo()
+            .config_dir
+            .context("Equalizer APO is not installed")
     }
 
     fn state(&self) -> MutexGuard<'_, AppState> {
@@ -93,18 +119,29 @@ impl Engine {
     }
 
     /// Rebuild the managed EAPO config from current state + live device rates.
+    ///
+    /// A device that was unplugged keeps its section. Without it, plugging it
+    /// back in would play without EQ and headroom, and so maybe louder, until
+    /// Equalizer APO has read the new config.
     pub fn regenerate(&self) -> Result<()> {
-        let Some(config_dir) = eapo::detect().config_dir else {
+        let Some(config_dir) = self.eapo().config_dir else {
             return Ok(()); // Nothing to write without an EAPO install.
         };
+        let mut seen = self.seen.lock().unwrap();
         let st = self.state().clone();
-        let devices = devices::list_render_devices().unwrap_or_default();
-        let sections = managed_config::sections(&st, &devices, &eapo::profiles_dir(&config_dir));
+        match devices::list_render_devices() {
+            Ok(now) => remember(&mut seen, now),
+            // Without them there would be nothing to process, so when Windows
+            // can't list them, leave the config as it is.
+            Err(e) if st.master_enabled => return Err(e),
+            Err(_) => {}
+        }
+        let sections = managed_config::sections(&st, &seen, &eapo::profiles_dir(&config_dir));
         eapo::write_managed_config(&config_dir, st.master_enabled, &sections)
     }
 
     pub fn status(&self) -> Result<Status> {
-        let eapo_status = eapo::detect();
+        let eapo_status = self.eapo();
         let st = self.state().clone();
         let devs = devices::list_render_devices()?;
 
@@ -156,7 +193,7 @@ impl Engine {
         name: String,
         has_ir: bool,
     ) -> Result<Status> {
-        let config_dir = config_dir()?;
+        let config_dir = self.config_dir()?;
         // Download outside any lock.
         let files = autoeq::download_profile(&source, &form, &name).await?;
         // Kept for state-file compatibility; download_profile fails
@@ -177,7 +214,7 @@ impl Engine {
     /// Whether a device can get the user's own impulse response. Ask this
     /// before letting the user pick a file.
     pub fn check_custom_ir(&self, device_guid: &str) -> Result<()> {
-        config_dir()?;
+        self.config_dir()?;
         device_rate(device_guid)?.context("Output device not found")?;
         Ok(())
     }
@@ -189,7 +226,7 @@ impl Engine {
         device_name: String,
         file: &Path,
     ) -> Result<Status> {
-        let config_dir = config_dir()?;
+        let config_dir = self.config_dir()?;
         let ir_rate = hound::WavReader::open(file)
             .map_err(|e| anyhow::anyhow!("Could not read WAV: {}", e))?
             .spec()
@@ -254,7 +291,7 @@ impl Engine {
     /// the actual convolver IR when in convolution mode), plus raw/smoothed
     /// measurement and target from AutoEq's CSV (downloaded on demand).
     pub async fn curve(&self, device_guid: &str) -> Result<CurveData> {
-        let config_dir = config_dir()?;
+        let config_dir = self.config_dir()?;
         let profile = self
             .state()
             .profile(device_guid)
@@ -306,7 +343,7 @@ impl Engine {
 
     /// Add Impulse's line to Equalizer APO's config.txt.
     pub fn setup_include(&self) -> Result<Status> {
-        eapo::ensure_include(&config_dir()?)?;
+        eapo::ensure_include(&self.config_dir()?)?;
         self.regenerate()?;
         self.status()
     }
@@ -327,7 +364,7 @@ impl Engine {
     /// Turn off the other EQ in Equalizer APO. `lines` is what the user was
     /// shown, so that nothing else gets turned off.
     pub fn turn_off_other_eq(&self, lines: &[String]) -> Result<Status> {
-        let eapo_status = eapo::detect();
+        let eapo_status = self.eapo();
         let config_dir = eapo_status
             .config_dir
             .context("Equalizer APO is not installed")?;
@@ -340,9 +377,9 @@ impl Engine {
     }
 
     pub fn turn_on_other_eq(&self) -> Result<Status> {
-        eapo::turn_on_other_eq(&config_dir()?)?;
+        eapo::turn_on_other_eq(&self.config_dir()?)?;
         // Turning it on is a choice to keep it.
-        let lines = eapo::detect().other_eq.map(|eq| eq.lines);
+        let lines = self.eapo().other_eq.map(|eq| eq.lines);
         self.save_kept_other_eq(lines.unwrap_or_default())?;
         self.status()
     }
@@ -350,7 +387,7 @@ impl Engine {
     /// Restore what's missing if Equalizer APO's config was wiped (updates,
     /// manual resets): profile files, the Include line and the managed config.
     pub async fn self_heal(&self) {
-        let Some(config_dir) = eapo::detect().config_dir else {
+        let Some(config_dir) = self.eapo().config_dir else {
             return;
         };
         let assignments: Vec<AssignedProfile> =
@@ -390,10 +427,66 @@ impl Engine {
     }
 }
 
+/// Update the devices seen so far with the ones that are connected now.
+fn remember(seen: &mut Vec<AudioDevice>, now: Vec<AudioDevice>) {
+    seen.retain(|old| !now.iter().any(|d| d.guid.eq_ignore_ascii_case(&old.guid)));
+    seen.extend(now);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_dir;
+
+    fn device(guid: &str, sample_rate: u32) -> AudioDevice {
+        AudioDevice {
+            id: String::new(),
+            guid: guid.into(),
+            name: String::new(),
+            sample_rate,
+            is_default: true,
+        }
+    }
+
+    #[test]
+    fn an_unplugged_device_is_remembered_as_it_was_last() {
+        let mut seen = Vec::new();
+        remember(&mut seen, vec![device("{a}", 48000), device("{b}", 48000)]);
+        remember(&mut seen, vec![device("{B}", 44100)]);
+        let mut rates: Vec<_> = seen
+            .iter()
+            .map(|d| (d.guid.to_lowercase(), d.sample_rate))
+            .collect();
+        rates.sort();
+        assert_eq!(rates, [("{a}".into(), 48000), ("{b}".into(), 44100)]);
+    }
+
+    #[test]
+    fn turning_eq_off_takes_effect_and_an_unchanged_config_is_left_alone() {
+        let dir = test_dir("engine-off");
+        let config_dir = dir.join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        let engine = Engine::open_with_config_dir(dir.clone(), config_dir.to_str().unwrap().into());
+        // The status needs Windows' list of devices, which isn't there in CI.
+        let _ = engine.set_master(false);
+        assert!(!state::load(&dir).master_enabled);
+        let file = config_dir.join("Impulse").join("Impulse.txt");
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            managed_config::render(false, &[])
+        );
+
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30);
+        let written = || fs::metadata(&file).unwrap().modified().unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        engine.regenerate().unwrap();
+        assert_eq!(written(), long_ago);
+    }
 
     #[test]
     fn changes_are_saved_unless_refused() {
@@ -433,13 +526,7 @@ mod tests {
             },
             other_eq_kept: false,
             devices: vec![DeviceView {
-                device: devices::AudioDevice {
-                    id: String::new(),
-                    guid: String::new(),
-                    name: String::new(),
-                    sample_rate: 48000,
-                    is_default: true,
-                },
+                device: device("", 48000),
                 apo_enabled: true,
                 assignment: None,
             }],

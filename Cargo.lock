@@ -1983,7 +1983,19 @@ dependencies = [
  "serde_json",
  "tokio",
  "windows 0.101.0",
+ "windows-core 0.101.0",
  "winreg",
+]
+
+[[package]]
+name = "impulse-winui"
+version = "1.1.0"
+dependencies = [
+ "anyhow",
+ "impulse-windows",
+ "tauri-winres",
+ "tokio",
+ "windows 0.101.0",
 ]
 
 [[package]]
