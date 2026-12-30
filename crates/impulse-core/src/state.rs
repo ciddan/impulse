@@ -67,6 +67,10 @@ pub struct AppState {
     /// label profiles even when the device is currently unplugged.
     #[serde(default)]
     pub device_names: HashMap<String, String>,
+    /// Lines of EQ outside Impulse that the user chose to keep. Only used on
+    /// Windows, where Equalizer APO can have some of its own.
+    #[serde(default)]
+    pub kept_other_eq: Vec<String>,
 }
 
 impl Default for AppState {
@@ -77,6 +81,7 @@ impl Default for AppState {
             compensate_shelf: true,
             assignments: HashMap::new(),
             device_names: HashMap::new(),
+            kept_other_eq: Vec::new(),
         }
     }
 }
@@ -203,6 +208,7 @@ mod tests {
         let st = load(&dir);
         assert!(!st.master_enabled);
         assert_eq!((st.headroom_db, st.compensate_shelf), (-3.0, true));
+        assert!(st.kept_other_eq.is_empty());
         let p = st.profile("{a}").unwrap();
         assert_eq!((p.bass_gain_db, p.bass_fc), (0.0, 350.0));
     }

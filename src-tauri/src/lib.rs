@@ -1,3 +1,4 @@
+mod config_txt;
 mod devices;
 mod eapo;
 
@@ -38,6 +39,8 @@ struct DeviceView {
 #[derive(Serialize)]
 struct AppStatus {
     eapo: eapo::EapoStatus,
+    /// The user chose to keep the other EQ in Equalizer APO as it is now.
+    other_eq_kept: bool,
     devices: Vec<DeviceView>,
     /// Assignments for devices that are not currently connected.
     offline_assignments: Vec<OfflineAssignment>,
@@ -193,6 +196,10 @@ fn build_status(app: &AppHandle) -> Result<AppStatus, String> {
     let (accent, accent_light, accent_dark) = system_accent();
 
     Ok(AppStatus {
+        other_eq_kept: eapo_status
+            .other_eq
+            .as_ref()
+            .is_some_and(|eq| eq.lines == st.kept_other_eq),
         eapo: eapo_status,
         devices: device_views,
         offline_assignments,
@@ -518,6 +525,48 @@ fn setup_eapo_include(app: AppHandle) -> CmdResult<AppStatus> {
     build_status(&app)
 }
 
+/// Remember that the user wants to keep the other EQ with these lines.
+fn save_kept_other_eq(app: &AppHandle, lines: Vec<String>) -> Result<(), String> {
+    let shared = app.state::<Shared>();
+    let mut st = shared.state.lock().unwrap();
+    st.kept_other_eq = lines;
+    state::save(&app_data_dir(app)?, &st).map_err(err_str)
+}
+
+#[tauri::command]
+fn keep_other_eq(app: AppHandle, lines: Vec<String>) -> CmdResult<AppStatus> {
+    save_kept_other_eq(&app, lines)?;
+    build_status(&app)
+}
+
+/// Turn off the other EQ in Equalizer APO. `lines` is what the user was shown,
+/// so that nothing else gets turned off.
+#[tauri::command]
+fn turn_off_other_eq(app: AppHandle, lines: Vec<String>) -> CmdResult<AppStatus> {
+    let eapo_status = eapo::detect();
+    let config_dir = eapo_status
+        .config_dir
+        .ok_or("Equalizer APO is not installed")?;
+    if eapo_status.other_eq.is_none_or(|eq| eq.lines != lines) {
+        return Err("Equalizer APO's setup has just changed, so nothing was turned off".into());
+    }
+    eapo::turn_off_other_eq(&config_dir).map_err(err_str)?;
+    save_kept_other_eq(&app, Vec::new())?;
+    build_status(&app)
+}
+
+#[tauri::command]
+fn turn_on_other_eq(app: AppHandle) -> CmdResult<AppStatus> {
+    let config_dir = eapo::detect()
+        .config_dir
+        .ok_or("Equalizer APO is not installed")?;
+    eapo::turn_on_other_eq(&config_dir).map_err(err_str)?;
+    // Turning it on is a choice to keep it.
+    let lines = eapo::detect().other_eq.map(|eq| eq.lines);
+    save_kept_other_eq(&app, lines.unwrap_or_default())?;
+    build_status(&app)
+}
+
 /// Whether Mica can actually render: needs Windows 11 (build 22000+) and the
 /// user's "Transparency effects" setting enabled.
 fn mica_available() -> bool {
@@ -730,6 +779,9 @@ pub fn run() {
             get_curve,
             set_autostart,
             setup_eapo_include,
+            keep_other_eq,
+            turn_off_other_eq,
+            turn_on_other_eq,
             open_configurator,
         ])
         .run(tauri::generate_context!())

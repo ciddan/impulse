@@ -369,6 +369,11 @@ input[type="search"]:focus {
 	border: 1px solid var(--warn-border);
 }
 
+.banner.info {
+	background: var(--card);
+	border: 1px solid var(--border);
+}
+
 .banner.error {
 	background: var(--err-bg);
 	border: 1px solid var(--err-border);
@@ -405,6 +410,18 @@ input[type="search"]:focus {
 
 .banner button:hover {
 	filter: brightness(1.08);
+}
+
+.banner button.secondary {
+	background: var(--btn-bg);
+	border: 1px solid var(--btn-border);
+	color: var(--text);
+}
+
+.banner button:disabled {
+	opacity: 0.5;
+	cursor: default;
+	filter: none;
 }
 
 /* Footer ------------------------------------------------------------- */

@@ -13,7 +13,9 @@ a playback device is a prerequisite (the Impulse installer offers to fetch it).
 
 Impulse manages its own file at `<EqualizerAPO>\config\Impulse\Impulse.txt`, pulled in via a
 single `Include:` line appended to `config.txt`. An existing Equalizer APO / Peace setup is
-left untouched.
+left untouched. If it changes the sound on top of your profile, Impulse tells you and offers to
+turn it off; that comments its lines out in `config.txt`, after saving a copy of the file, and
+can be undone from Impulse.
 
 Per device, Impulse writes a `Device:`-scoped section applying AutoEq's minimum-phase impulse
 response with `Convolution:`, plus an optional post-convolver bass shelf and a pre-gain
@@ -72,6 +74,7 @@ Stack: Tauri v2 (Rust) + SvelteKit (Svelte 5, static adapter, SPA mode) + TypeSc
 | --- | --- |
 | Audio endpoint enumeration (WASAPI) | `src-tauri/src/devices.rs` |
 | Equalizer APO detection & config generation | `src-tauri/src/eapo.rs` |
+| Equalizer APO's own `config.txt` | `src-tauri/src/config_txt.rs` |
 | AutoEq index & profile downloads | `crates/impulse-core/src/autoeq.rs` |
 | Persisted state (`%APPDATA%`) | `crates/impulse-core/src/state.rs` |
 | IR analysis & response curves | `crates/impulse-core/src/curves.rs` |

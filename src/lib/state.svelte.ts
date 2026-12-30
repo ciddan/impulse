@@ -14,6 +14,9 @@ import {
 	setCompensateShelf,
 	setAutostart,
 	setupEapoInclude,
+	keepOtherEq,
+	turnOffOtherEq,
+	turnOnOtherEq,
 	groupIndex,
 	searchGroups,
 	type AppStatus,
@@ -237,6 +240,32 @@ class App {
 			this.status = await setupEapoInclude();
 		} catch (e) {
 			this.actionError = String(e);
+		} finally {
+			this.busy = false;
+		}
+	}
+
+	keepOtherEq(lines: string[]) {
+		return this.#changeOtherEq(() => keepOtherEq(lines));
+	}
+
+	turnOffOtherEq(lines: string[]) {
+		return this.#changeOtherEq(() => turnOffOtherEq(lines));
+	}
+
+	turnOnOtherEq() {
+		return this.#changeOtherEq(turnOnOtherEq);
+	}
+
+	async #changeOtherEq(change: () => Promise<AppStatus>) {
+		this.busy = true;
+		this.actionError = null;
+		try {
+			this.status = await change();
+		} catch (e) {
+			this.actionError = String(e);
+			// Show what Equalizer APO has now.
+			await this.refreshStatus();
 		} finally {
 			this.busy = false;
 		}
