@@ -51,8 +51,6 @@ fn end() -> ! {
 pub struct Main {
     next_id: u64,
     window: isize,
-    /// Whether the window has come to the front, once it had something to show.
-    is_seen: bool,
     /// None until the tray process has told.
     status: Option<Box<Status>>,
     starts_with_windows: bool,
@@ -354,7 +352,6 @@ impl Component for Main {
         let mut main = Self {
             next_id: 0,
             window: 0,
-            is_seen: false,
             status: None,
             starts_with_windows: false,
             update: None,
@@ -391,13 +388,11 @@ impl Component for Main {
 
     fn update(&mut self, message: Message, context: &ComponentContext<Self>) {
         match message {
-            Message::News(news) => {
-                self.hear(news);
-                if self.window != 0 && !std::mem::replace(&mut self.is_seen, true) {
-                    system::bring_to_front(self.window);
-                }
+            Message::News(news) => self.hear(news),
+            Message::Window(window) => {
+                self.window = window;
+                system::bring_to_front(window);
             }
-            Message::Window(window) => self.window = window,
             Message::Dark(dark) => self.dark = dark,
             Message::Select(index) => {
                 let chosen = index.and_then(|i| self.status.as_ref()?.devices.get(i));
