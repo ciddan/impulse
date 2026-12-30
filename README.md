@@ -83,10 +83,11 @@ Stack: Tauri v2 (Rust) + SvelteKit (Svelte 5, static adapter, SPA mode) + TypeSc
 | Impulse responses for other sample rates | `crates/impulse-windows/src/irs.rs` |
 | Hearing about device changes, start with Windows | `crates/impulse-windows/src/device_watch.rs`, `autostart.rs` |
 | Window, tray, updater | `src-tauri/src/lib.rs` |
-| The native Windows app that will replace it (so far only its tray) | `crates/impulse-winui` |
+| The native Windows app that will replace it | `crates/impulse-winui` |
 | Linux app | `crates/impulse-linux` |
 | UI | `src/routes/+page.svelte`, `src/lib/Curve.svelte`, `src/lib/api.ts` |
 | Installer hook (Equalizer APO bootstrap) | `src-tauri/windows/hooks.nsh` |
+| The native app's installer, and a rehearsal of the update from 1.1.0 | `packaging/windows` |
 | Release workflow (tag → signed installer + `latest.json`, Linux packages) | `.github/workflows/release.yml` |
 | Tests and builds for every push | `.github/workflows/ci.yml` |
 | Linux packages | `packaging/linux` |
@@ -98,9 +99,11 @@ Stack: Tauri v2 (Rust) + SvelteKit (Svelte 5, static adapter, SPA mode) + TypeSc
 2. Bump the version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`,
    all `crates/*/Cargo.toml` and `package.json` (keep them aligned), commit, and push
    a `v*` tag.
-3. The workflow builds the NSIS installer, signs the updater artifact, and publishes a GitHub
-   Release with `latest.json`. Running apps pick the update up on next launch. The Linux
-   packages are added to the same release (see `packaging/linux`); they don't update themselves.
+3. The workflow builds and signs the installer of the native Windows app, rehearses the update
+   from 1.1.0 to it, builds the Linux packages, and then publishes a GitHub Release with
+   `latest.json`. Running apps see the update at the next start, and the native app within a
+   day. A tag with a `-`, like `v2.0.0-beta.1`, becomes a pre-release, which apps don't look
+   at. The Linux packages (see `packaging/linux`) don't update themselves.
 
 ## Roadmap
 

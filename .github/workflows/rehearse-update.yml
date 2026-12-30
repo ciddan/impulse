@@ -1,0 +1,104 @@
+# Install the released Impulse 1.1.0 and update it to this version, then this version to
+# a newer one, with a key and an address that only exist here.
+name: Rehearse the update
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches:
+      - "**"
+    paths:
+      - .github/workflows/rehearse-update.yml
+      - packaging/windows/**
+      - crates/impulse-windows/src/updates.rs
+      - crates/impulse-winui/Cargo.toml
+      - crates/impulse-winui/build.rs
+      - crates/impulse-winui/src/leftovers.rs
+      - crates/impulse-winui/src/updater.rs
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  IMPULSE_UPDATE_ADDRESS: http://127.0.0.1:8123/latest.json
+  TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+
+jobs:
+  update:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: v1.1.0
+          path: old
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target/windows-app
+            old
+          save-if: ${{ startsWith(github.ref, 'refs/heads/') }}
+      - run: pnpm install --frozen-lockfile
+
+      - name: Make a key for this run
+        shell: bash
+        run: |
+          pnpm tauri signer generate --ci -p "" -w "$RUNNER_TEMP/key" >/dev/null
+          echo "TAURI_SIGNING_PRIVATE_KEY=$(cat "$RUNNER_TEMP/key")" >>"$GITHUB_ENV"
+          echo "IMPULSE_UPDATE_KEY=$(cat "$RUNNER_TEMP/key.pub")" >>"$GITHUB_ENV"
+
+      - name: Build 9.9.0 and 9.9.1
+        shell: bash
+        run: |
+          mkdir -p rehearsal
+          for version in 9.9.0 9.9.1; do
+            node packaging/windows/package.mjs --version $version
+            node packaging/windows/latest.mjs target/windows-app/dist http://127.0.0.1:8123
+            cp -r target/windows-app/dist rehearsal/$version
+          done
+
+      - name: Build a 1.1.0 that looks for updates here
+        shell: bash
+        working-directory: old
+        run: |
+          pnpm install --frozen-lockfile
+          node -e '
+            const updater = {
+              endpoints: [process.env.IMPULSE_UPDATE_ADDRESS],
+              pubkey: process.env.IMPULSE_UPDATE_KEY,
+              dangerousInsecureTransportProtocol: true,
+            };
+            const config = { bundle: { createUpdaterArtifacts: false }, plugins: { updater } };
+            require("node:fs").writeFileSync("rehearsal.json", JSON.stringify(config));
+          '
+          pnpm tauri build --config rehearsal.json
+          cp target/release/bundle/nsis/Impulse_1.1.0_x64-setup.exe ../rehearsal/old-setup.exe
+
+      - name: Get the released 1.1.0
+        shell: bash
+        run: gh release download v1.1.0 -p Impulse_1.1.0_x64-setup.exe -O rehearsal/real-setup.exe
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Rehearse
+        shell: powershell
+        run: |
+          New-Item rehearsal\pictures -ItemType Directory | Out-Null
+          packaging\windows\rehearse.ps1 -Real rehearsal\real-setup.exe -Old rehearsal\old-setup.exe `
+            -First rehearsal\9.9.0 -Second rehearsal\9.9.1 -Pictures "$PWD\rehearsal\pictures"
+
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: update-rehearsal
+          path: rehearsal/pictures
+          if-no-files-found: ignore
