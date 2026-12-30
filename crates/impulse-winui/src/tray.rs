@@ -22,6 +22,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::updater::{Offer, Updater};
 use crate::window_process::{Outbox, WindowProcess};
 use crate::worker::Worker;
 
@@ -35,10 +36,12 @@ const CLOSED: u32 = WM_APP + 2;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const MENU_OPEN: usize = 1;
 const MENU_EQ: usize = 2;
-const MENU_QUIT: usize = 3;
+const MENU_UPDATE: usize = 3;
+const MENU_QUIT: usize = 4;
 
 struct Tray {
     engine: Arc<Engine>,
+    updater: Arc<Updater>,
     worker: Worker,
     window: WindowProcess,
     icon: HICON,
@@ -90,7 +93,7 @@ pub fn open_in_running_copy(id: &str) {
 }
 
 /// Show the icon until the user quits. `open` opens the window too.
-pub fn run(id: &str, engine: Arc<Engine>, open: bool) -> Result<()> {
+pub fn run(id: &str, engine: Arc<Engine>, updater: Updater, open: bool) -> Result<()> {
     unsafe {
         // For a sharp icon and menu. It's only refused when it's already so.
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -134,11 +137,22 @@ pub fn run(id: &str, engine: Arc<Engine>, open: bool) -> Result<()> {
 
         let window = hwnd.0 as isize;
         let failed = move |text: String| notify(HWND(window as _), &text);
+        let quit = move || {
+            let _ = PostMessageW(Some(HWND(window as _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+        };
         let outbox = Outbox::default();
+        let updater = Arc::new(updater);
         let tray = Box::new(Tray {
-            worker: Worker::start(engine.clone(), outbox.clone(), failed),
+            worker: Worker::start(
+                engine.clone(),
+                outbox.clone(),
+                updater.clone(),
+                failed,
+                quit,
+            ),
             window: WindowProcess::new(outbox),
             engine,
+            updater,
             icon: HICON(icon.0),
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
         });
@@ -222,14 +236,20 @@ fn open_window(hwnd: HWND) {
 }
 
 fn show_menu(hwnd: HWND, x: i32, y: i32) {
-    let Some(eq_on) = with_tray(hwnd, |tray| tray.engine.master_enabled()) else {
+    let state = with_tray(hwnd, |tray| {
+        (tray.engine.master_enabled(), tray.updater.offer())
+    });
+    let Some((eq_on, update)) = state else {
         return;
     };
-    match ask(hwnd, x, y, eq_on) {
+    match ask(hwnd, x, y, eq_on, update) {
         MENU_OPEN => open_window(hwnd),
         MENU_EQ => {
             // The opposite of what the menu showed.
             with_tray(hwnd, |tray| tray.worker.set_eq(!eq_on));
+        }
+        MENU_UPDATE => {
+            with_tray(hwnd, |tray| tray.worker.install_update());
         }
         MENU_QUIT => {
             let _ = unsafe { DestroyWindow(hwnd) };
@@ -239,7 +259,7 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
 }
 
 /// Show the icon's menu, and return what was chosen.
-fn ask(hwnd: HWND, x: i32, y: i32, eq_on: bool) -> usize {
+fn ask(hwnd: HWND, x: i32, y: i32, eq_on: bool, update: Option<Offer>) -> usize {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return 0;
@@ -248,6 +268,17 @@ fn ask(hwnd: HWND, x: i32, y: i32, eq_on: bool) -> usize {
         let checked = if eq_on { MF_CHECKED } else { MF_UNCHECKED };
         let _ = AppendMenuW(menu, MF_STRING | checked, MENU_EQ, w!("EQ enabled"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        if let Some(Offer {
+            version,
+            installing,
+        }) = update
+        {
+            let (text, state) = match installing {
+                true => (format!("Installing version {version}…"), MF_GRAYED),
+                false => (format!("Install version {version}"), MF_ENABLED),
+            };
+            let _ = AppendMenuW(menu, MF_STRING | state, MENU_UPDATE, &HSTRING::from(text));
+        }
         let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit"));
         // Otherwise the menu stays when the user clicks somewhere else.
         let _ = SetForegroundWindow(hwnd);

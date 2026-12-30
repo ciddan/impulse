@@ -3,8 +3,10 @@
 //! other one, which only runs while the window is open.
 #![windows_subsystem = "windows"]
 
+mod leftovers;
 mod tray;
 mod ui;
+mod updater;
 mod window_process;
 mod wire;
 mod worker;
@@ -13,13 +15,24 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use impulse_windows::updates::Source;
 use impulse_windows::Engine;
-use windows::core::{w, HSTRING};
+use windows::core::{w, GUID, HSTRING};
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::Shell::{FOLDERID_RoamingAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+use windows::Win32::UI::Shell::{
+    FOLDERID_LocalAppData, FOLDERID_RoamingAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
+};
 use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+
+use updater::Updater;
+
+/// An update can be rehearsed with a build that says it's another version.
+const VERSION: &str = match option_env!("IMPULSE_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 /// Names the settings folder and the running copy. Impulse 1.x uses the same.
 const ID: &str = "com.ciddan.impulse";
@@ -44,12 +57,27 @@ fn run(open: bool) -> Result<()> {
         }
         return Ok(());
     };
-    let data_dir = roaming_app_data()?.join(&id);
+    let data_dir = known_folder(&FOLDERID_RoamingAppData)?.join(&id);
+    let cache_dir = known_folder(&FOLDERID_LocalAppData)?.join(&id);
+    if let Some(program_dir) = std::env::current_exe()?.parent() {
+        leftovers::remove(program_dir, &cache_dir);
+    }
+    // After an update the user should see that it worked, also when the version
+    // before was started with Windows.
+    let open = leftovers::is_new_version(&data_dir, VERSION) || open;
+    let mut source = Source::default();
+    if let Some(address) = test_setting("IMPULSE_TEST_UPDATES") {
+        source.address = address;
+    }
+    if let Some(key) = test_setting("IMPULSE_TEST_KEY") {
+        source.key = key;
+    }
+    let updater = Updater::new(source, cache_dir.join("update"));
     let engine = match test_setting("IMPULSE_TEST_CONFIG_DIR") {
         Some(config_dir) => Engine::open_with_config_dir(data_dir, config_dir),
         None => Engine::open(data_dir),
     };
-    tray::run(&id, Arc::new(engine), open)
+    tray::run(&id, Arc::new(engine), updater, open)
 }
 
 /// Debug builds can run next to the real Impulse, without changing the sound.
@@ -68,9 +96,9 @@ fn only_copy(id: &str) -> Result<Option<HANDLE>> {
     }
 }
 
-fn roaming_app_data() -> Result<PathBuf> {
+fn known_folder(id: &GUID) -> Result<PathBuf> {
     unsafe {
-        let path = SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, None)
+        let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)
             .context("find the folder for settings")?;
         let folder = path.to_hstring();
         CoTaskMemFree(Some(path.as_ptr() as *const _));

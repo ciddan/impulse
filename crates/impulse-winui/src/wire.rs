@@ -8,6 +8,8 @@ use impulse_core::curves::CurveData;
 use impulse_windows::engine::Status;
 use serde::{Deserialize, Serialize};
 
+use crate::updater::Offer;
+
 /// From the window: something the user wants.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {
@@ -60,6 +62,7 @@ pub enum Ask {
     },
     TurnOnOtherEq,
     OpenDeviceSelector,
+    InstallUpdate,
     /// The window has come to the front, after `News::Show`.
     Shown,
 }
@@ -86,6 +89,7 @@ pub enum News {
     Status {
         status: Box<Status>,
         starts_with_windows: bool,
+        update: Option<Offer>,
     },
     Headphones(IndexCache),
     Curve {

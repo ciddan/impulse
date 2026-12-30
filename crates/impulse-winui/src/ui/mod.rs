@@ -20,6 +20,7 @@ use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows_canvas::{canvas_invalidated, Invalidator};
 use windows_reactor::*;
 
+use crate::updater::Offer;
 use crate::wire::{Ask, News, Request};
 use chart::{Chart, Colors, Shown};
 use parts::*;
@@ -53,6 +54,7 @@ pub struct Main {
     /// None until the tray process has told.
     status: Option<Box<Status>>,
     starts_with_windows: bool,
+    update: Option<Offer>,
     /// The user's choice of device. The default one until then.
     guid: Option<String>,
 
@@ -119,6 +121,7 @@ pub enum Message {
     TurnOff,
     TurnOn,
     DeviceSelector,
+    Update,
     Open(&'static str),
     Show(Line, bool),
     CloseError,
@@ -244,8 +247,10 @@ impl Main {
             News::Status {
                 status,
                 starts_with_windows,
+                update,
             } => {
                 self.starts_with_windows = starts_with_windows;
+                self.update = update;
                 self.set_status(status);
             }
             News::Headphones(index) => {
@@ -349,6 +354,7 @@ impl Component for Main {
             window: 0,
             status: None,
             starts_with_windows: false,
+            update: None,
             guid: None,
             headphones: Vec::new(),
             fetched_at: None,
@@ -492,6 +498,10 @@ impl Component for Main {
                 self.error = None;
                 self.ask(Ask::OpenDeviceSelector);
             }
+            Message::Update => {
+                self.error = None;
+                self.ask(Ask::InstallUpdate);
+            }
             Message::Open(address) => system::open_page(address),
             Message::Show(line, on) => match line {
                 Line::Raw => self.shown.raw = on,
@@ -528,6 +538,7 @@ impl Component for Main {
 
         let mut cards: Vec<View> = Vec::new();
         if let Some(status) = &self.status {
+            cards.extend(self.update_banner(context));
             cards.extend(self.setup_banner(status, context));
             cards.push(self.eq_card(status, context));
             cards.push(self.device_card(status, context));
@@ -593,6 +604,27 @@ impl Main {
             .other_eq
             .as_ref()
             .filter(|_| !status.other_eq_kept)
+    }
+
+    fn update_banner(&self, context: &ViewContext<Self>) -> Option<View> {
+        let Offer {
+            version,
+            installing,
+        } = self.update.as_ref()?;
+        let install = Button::new()
+            .style(ButtonStyle::Accent)
+            .content(match installing {
+                true => "Installing…",
+                false => "Install and restart",
+            })
+            .is_enabled(!installing)
+            .on_click(context.callback(|()| Message::Update));
+        Some(banner(
+            InfoBarSeverity::Informational,
+            &format!("Impulse {version} is available"),
+            "",
+            [install.into()],
+        ))
     }
 
     fn setup_banner(&self, status: &Status, context: &ViewContext<Self>) -> Option<View> {
@@ -1077,7 +1109,7 @@ impl Main {
                 .automation_name("AutoEq's web page")
                 .on_click(context.callback(|()| Message::Open(AUTOEQ)))
                 .into(),
-            dim(concat!("v", env!("CARGO_PKG_VERSION"))),
+            dim(format!("v{}", crate::VERSION)),
         ])
     }
 }

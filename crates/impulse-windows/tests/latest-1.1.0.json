@@ -1,0 +1,15 @@
+{
+  "version": "1.1.0",
+  "notes": "",
+  "pub_date": "2026-12-30T12:37:53.958Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTOWdKN3V6S3FTZVNyQWtTYkNycngvdTRXaDZXVlU0R3MyZ1hGRGsxaGRVcVI2VzBPSlNsbmo2L2M0bGZ4NUpTcm15R2txSkFWZ3ozS1p6akNmNkJha25Hcy9PdzhYL1FjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjM0MjY5CWZpbGU6SW1wdWxzZV8xLjEuMF94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4xLjAKQXFyTmR3c3NMMGJmMC9qNHNoSzJ6SVV5bWgyd0VlSmVJcDUvSnkwUCtMMm1jR0xyelFsM1R5eHhTckc3azN5TkQvSThTTWhXN1ZjbWl3Ykk5RG04QlE9PQo=",
+      "url": "https://github.com/ciddan/impulse/releases/download/v1.1.0/Impulse_1.1.0_x64-setup.exe"
+    },
+    "windows-x86_64-nsis": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTOWdKN3V6S3FTZVNyQWtTYkNycngvdTRXaDZXVlU0R3MyZ1hGRGsxaGRVcVI2VzBPSlNsbmo2L2M0bGZ4NUpTcm15R2txSkFWZ3ozS1p6akNmNkJha25Hcy9PdzhYL1FjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NjM0MjY5CWZpbGU6SW1wdWxzZV8xLjEuMF94NjQtc2V0dXAuZXhlCXZlcnNpb246MS4xLjAKQXFyTmR3c3NMMGJmMC9qNHNoSzJ6SVV5bWgyd0VlSmVJcDUvSnkwUCtMMm1jR0xyelFsM1R5eHhTckc3azN5TkQvSThTTWhXN1ZjbWl3Ykk5RG04QlE9PQo=",
+      "url": "https://github.com/ciddan/impulse/releases/download/v1.1.0/Impulse_1.1.0_x64-setup.exe"
+    }
+  }
+}

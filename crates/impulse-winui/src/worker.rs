@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 use impulse_windows::device_watch::DeviceWatch;
 use impulse_windows::{autostart, eapo, Engine};
 
+use crate::updater::Updater;
 use crate::window_process::Outbox;
 use crate::wire::{without_gaps, Ask, News, Request};
 
@@ -26,6 +27,7 @@ const RESTED: Duration = Duration::from_millis(250);
 enum Job {
     SetEq(bool),
     Asked(Request),
+    InstallUpdate,
     DevicesChanged,
     Quit,
 }
@@ -37,18 +39,24 @@ pub struct Worker {
 
 impl Worker {
     /// Start working. `failed` gets a message for the user when something they
-    /// asked for in the tray menu didn't work.
+    /// asked for in the tray menu didn't work, and `quit` ends Impulse.
     pub fn start(
         engine: Arc<Engine>,
         window: Outbox,
-        failed: impl Fn(String) + Send + 'static,
+        updater: Arc<Updater>,
+        failed: impl Fn(String) + Send + Sync + 'static,
+        quit: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let hands = Hands {
             engine,
             window,
-            failed: Box::new(failed),
+            updater: updater.clone(),
+            failed: Arc::new(failed),
+            quit: Arc::new(quit),
         };
         hands.repair();
+        let teller = hands.clone();
+        updater.watch(move || teller.log_status());
         let (jobs, received) = mpsc::channel();
         let device_jobs = jobs.clone();
         let thread = thread::spawn(move || {
@@ -67,6 +75,10 @@ impl Worker {
 
     pub fn set_eq(&self, on: bool) {
         let _ = self.jobs.send(Job::SetEq(on));
+    }
+
+    pub fn install_update(&self) {
+        let _ = self.jobs.send(Job::InstallUpdate);
     }
 
     /// Where the window's requests go.
@@ -91,6 +103,7 @@ trait Does {
     fn set_eq(&self, on: bool);
     fn answer(&self, request: Request);
     fn update_devices(&self);
+    fn install_update(&self);
 }
 
 fn work(jobs: &Receiver<Job>, does: &impl Does) {
@@ -135,6 +148,7 @@ fn work(jobs: &Receiver<Job>, does: &impl Does) {
         match job {
             Ok(Job::SetEq(on)) => does.set_eq(on),
             Ok(Job::Asked(request)) => does.answer(request),
+            Ok(Job::InstallUpdate) => does.install_update(),
             Ok(Job::DevicesChanged) => {}
             Err(RecvTimeoutError::Timeout) => {
                 if looks.front().is_some_and(|at| now >= *at) {
@@ -147,10 +161,13 @@ fn work(jobs: &Receiver<Job>, does: &impl Does) {
     }
 }
 
+#[derive(Clone)]
 struct Hands {
     engine: Arc<Engine>,
     window: Outbox,
-    failed: Box<dyn Fn(String) + Send>,
+    updater: Arc<Updater>,
+    failed: Arc<dyn Fn(String) + Send + Sync>,
+    quit: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Does for Hands {
@@ -159,26 +176,36 @@ impl Does for Hands {
             let action = if on { "on" } else { "off" };
             (self.failed)(format!("Could not turn the EQ {action}. {e:#}"));
         }
-        log(tell_status(&self.engine, &self.window));
+        self.log_status();
     }
 
     fn update_devices(&self) {
         if let Err(e) = self.engine.regenerate() {
             eprintln!("update after a device change: {e:#}");
         }
-        log(tell_status(&self.engine, &self.window));
+        self.log_status();
+    }
+
+    fn install_update(&self) {
+        let hands = self.clone();
+        thread::spawn(move || {
+            if let Err(e) = wait_for(hands.install()) {
+                (hands.failed)(format!("{e:#}"));
+            }
+            hands.log_status();
+        });
     }
 
     fn answer(&self, request: Request) {
-        let (engine, window) = (self.engine.clone(), self.window.clone());
+        let hands = self.clone();
         let Request { id, ask } = request;
         // These can take as long as a download, and nothing has to wait for it.
-        if let Ask::Headphones { .. } | Ask::Curve { .. } | Ask::Apply { .. } = ask {
-            thread::spawn(move || {
-                finish(id, wait_for(slow(&engine, &window, ask)), &engine, &window)
-            });
+        if let Ask::Headphones { .. } | Ask::Curve { .. } | Ask::Apply { .. } | Ask::InstallUpdate =
+            ask
+        {
+            thread::spawn(move || hands.finish(id, wait_for(hands.slow(ask))));
         } else {
-            finish(id, quick(&engine, ask), &engine, &window);
+            self.finish(id, quick(&self.engine, ask));
         }
     }
 }
@@ -187,53 +214,95 @@ impl Hands {
     /// Restore what's missing in Equalizer APO's folder. It may have to
     /// download profiles, so it doesn't hold up anything else.
     fn repair(&self) {
-        let (engine, window) = (self.engine.clone(), self.window.clone());
+        let hands = self.clone();
         thread::spawn(move || {
             let repaired = wait_for(async {
-                engine.self_heal().await;
+                hands.engine.self_heal().await;
                 Ok(())
             });
             if let Err(e) = repaired {
                 eprintln!("repair at start: {e:#}");
             }
-            log(tell_status(&engine, &window));
-            window.send(News::Repaired);
+            hands.log_status();
+            hands.window.send(News::Repaired);
         });
+    }
+
+    fn finish(&self, id: u64, result: Result<()>) {
+        // Also when it failed: the window shows what it asked for, until it
+        // hears how it is.
+        let status = self.tell_status();
+        let error = result.and(status).err().map(|e| format!("{e:#}"));
+        self.window.send(News::Answer { id, error });
+    }
+
+    fn log_status(&self) {
+        if let Err(e) = self.tell_status() {
+            eprintln!("read the status: {e:#}");
+        }
+    }
+
+    fn tell_status(&self) -> Result<()> {
+        /// One at a time, or an old status could arrive after a newer one.
+        static TELLING: Mutex<()> = Mutex::new(());
+        let _telling = TELLING.lock().unwrap();
+        if self.window.is_open() {
+            self.window.send(News::Status {
+                status: Box::new(self.engine.status()?),
+                starts_with_windows: autostart::is_enabled(),
+                update: self.updater.offer(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn install(&self) -> Result<()> {
+        // None when it's already on its way.
+        if let Some(update) = self.updater.begin() {
+            self.log_status();
+            self.updater.install(&update).await?;
+            (self.quit)();
+        }
+        Ok(())
+    }
+
+    async fn slow(&self, ask: Ask) -> Result<()> {
+        match ask {
+            Ask::Headphones { refresh } => {
+                let headphones = self.engine.index(refresh).await;
+                self.window.send(News::Headphones(
+                    headphones.context("Could not load the AutoEq database")?,
+                ));
+            }
+            Ask::Curve { guid } => {
+                // The window says so when there is none.
+                let curve = self.engine.curve(&guid).await.ok();
+                self.window.send(News::Curve {
+                    guid,
+                    curve: curve.map(|curve| without_gaps(curve).into()),
+                });
+            }
+            Ask::Apply {
+                guid,
+                device,
+                headphone: h,
+            } => {
+                self.engine
+                    .apply_profile(guid, device, h.source, h.form, h.name, h.has_ir)
+                    .await?;
+            }
+            Ask::InstallUpdate => self.install().await?,
+            _ => {}
+        }
+        Ok(())
     }
 }
 
-fn wait_for<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
+pub fn wait_for<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
         .block_on(work)
-}
-
-fn finish(id: u64, result: Result<()>, engine: &Engine, window: &Outbox) {
-    // Also when it failed: the window shows what it asked for, until it hears
-    // how it is.
-    let status = tell_status(engine, window);
-    let error = result.and(status).err().map(|e| format!("{e:#}"));
-    window.send(News::Answer { id, error });
-}
-
-fn log(status: Result<()>) {
-    if let Err(e) = status {
-        eprintln!("read the status: {e:#}");
-    }
-}
-
-fn tell_status(engine: &Engine, window: &Outbox) -> Result<()> {
-    /// One at a time, or an old status could arrive after a newer one.
-    static TELLING: Mutex<()> = Mutex::new(());
-    let _telling = TELLING.lock().unwrap();
-    if window.is_open() {
-        window.send(News::Status {
-            status: Box::new(engine.status()?),
-            starts_with_windows: autostart::is_enabled(),
-        });
-    }
-    Ok(())
 }
 
 fn quick(engine: &Engine, ask: Ask) -> Result<()> {
@@ -257,41 +326,14 @@ fn quick(engine: &Engine, ask: Ask) -> Result<()> {
         Ask::TurnOffOtherEq { lines } => drop(engine.turn_off_other_eq(&lines)?),
         Ask::TurnOnOtherEq => drop(engine.turn_on_other_eq()?),
         Ask::OpenDeviceSelector => eapo::open_device_selector()?,
-        Ask::Headphones { .. } | Ask::Curve { .. } | Ask::Apply { .. } | Ask::Shown => {}
+        Ask::Headphones { .. }
+        | Ask::Curve { .. }
+        | Ask::Apply { .. }
+        | Ask::InstallUpdate
+        | Ask::Shown => {}
     }
     Ok(())
 }
-
-async fn slow(engine: &Engine, window: &Outbox, ask: Ask) -> Result<()> {
-    match ask {
-        Ask::Headphones { refresh } => {
-            let headphones = engine.index(refresh).await;
-            window.send(News::Headphones(
-                headphones.context("Could not load the AutoEq database")?,
-            ));
-        }
-        Ask::Curve { guid } => {
-            // The window says so when there is none.
-            let curve = engine.curve(&guid).await.ok();
-            window.send(News::Curve {
-                guid,
-                curve: curve.map(|curve| without_gaps(curve).into()),
-            });
-        }
-        Ask::Apply {
-            guid,
-            device,
-            headphone: h,
-        } => {
-            engine
-                .apply_profile(guid, device, h.source, h.form, h.name, h.has_ir)
-                .await?;
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -312,6 +354,9 @@ mod tests {
         }
         fn update_devices(&self) {
             self.0.borrow_mut().push("devices".into());
+        }
+        fn install_update(&self) {
+            self.0.borrow_mut().push("update".into());
         }
     }
 

@@ -9,6 +9,7 @@ pub mod eapo;
 pub mod engine;
 pub mod irs;
 pub mod managed_config;
+pub mod updates;
 
 pub use engine::Engine;
 
