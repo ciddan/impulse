@@ -4,9 +4,15 @@ name: Linux
 on:
   workflow_call:
 
+env:
+  CARGO_TERM_COLOR: always
+  # Line numbers in a backtrace, and no more: faster to build, and a smaller cache.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   package:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -18,18 +24,32 @@ jobs:
           - system: ubuntu
             image: docker.io/library/ubuntu:26.04
     name: ${{ matrix.system }}
+    container: ${{ matrix.image }}
+    env:
+      # The cache looks for them here, as does ci.sh.
+      CARGO_HOME: /opt/cargo
+      RUSTUP_HOME: /opt/rustup
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # A release with another version in its files than in its name helps nobody.
       - if: github.ref_type == 'tag'
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" crates/impulse-linux/Cargo.toml
 
-      - run: >
-          docker run --rm -v "$PWD:/impulse" -w /impulse ${{ matrix.image }}
-          packaging/linux/ci.sh ${{ matrix.system }}
+      - run: packaging/linux/ci.sh ${{ matrix.system }} prepare
+      - run: echo "$CARGO_HOME/bin" >>"$GITHUB_PATH"
 
-      - uses: actions/upload-artifact@v4
+      # Each system has its own compiler and libraries, so its own cache. Pull requests
+      # and tags read the cache, but leave it as it was.
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.system }}
+          save-if: ${{ startsWith(github.ref, 'refs/heads/') }}
+
+      - run: packaging/linux/ci.sh ${{ matrix.system }} test
+      - run: packaging/linux/ci.sh ${{ matrix.system }} package
+
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-${{ matrix.system }}
           path: dist/*
