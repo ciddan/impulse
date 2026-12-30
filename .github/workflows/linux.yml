@@ -1,0 +1,36 @@
+# Tests the Linux app and makes its packages, each in the system it is for.
+name: Linux
+
+on:
+  workflow_call:
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: arch
+            image: docker.io/library/archlinux:base-devel
+          - system: fedora
+            image: registry.fedoraproject.org/fedora:44
+          - system: ubuntu
+            image: docker.io/library/ubuntu:26.04
+    name: ${{ matrix.system }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # A release with another version in its files than in its name helps nobody.
+      - if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" crates/impulse-linux/Cargo.toml
+
+      - run: >
+          docker run --rm -v "$PWD:/impulse" -w /impulse ${{ matrix.image }}
+          packaging/linux/ci.sh ${{ matrix.system }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.system }}
+          path: dist/*
+          if-no-files-found: error
