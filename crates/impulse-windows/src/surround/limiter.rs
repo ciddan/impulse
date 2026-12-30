@@ -1,6 +1,9 @@
 //! Keeps the sound below the maximum by turning down only the moments that would
 //! go over it, both ears alike so nothing moves. Works like the Linux app's.
 //!
+//! Linux has it after the headphones' EQ. Here Equalizer APO does the EQ, after
+//! Impulse, so the limiter is told how loud the sound will be by then.
+//!
 //! The sound is a little behind the gain, so the gain is down before a peak
 //! arrives: while a peak passes, every value the smoothing averages has already
 //! seen it.
@@ -8,8 +11,9 @@
 use std::collections::VecDeque;
 
 /// The loudest the sound gets. A little below the maximum, because a DAC can go
-/// slightly above the samples it is given.
-pub const CEILING_DB: f64 = -0.3;
+/// slightly above the samples it is given. Also because the EQ comes after the
+/// limiter: while the gain changes, it can raise a peak by about 0.4 dB.
+pub const CEILING_DB: f64 = -0.5;
 const LOOK_AHEAD_SECS: f64 = 0.005;
 /// Longer than half a wave of the deepest bass, or the gain would follow the
 /// wave itself and distort it.
@@ -65,11 +69,12 @@ impl Limiter {
         self.window.len() - 1
     }
 
-    pub fn process(&mut self, sound: &mut [[f32; 2]]) {
+    /// `loud` is how loud each sample will be, at the ear where it's loudest.
+    pub fn process(&mut self, sound: &mut [[f32; 2]], loud: &[f32]) {
         let length = self.window.len();
-        for sample in sound {
+        for (sample, loud) in sound.iter_mut().zip(loud) {
             // Off, no peak looks too loud, and the gain goes back smoothly.
-            let loud = sample[0].abs().max(sample[1].abs()) as f64;
+            let loud = f64::from(*loud);
             let loud = if self.on && loud.is_finite() {
                 loud
             } else {
@@ -119,9 +124,15 @@ mod tests {
         let mut out = sound.to_vec();
         // The size of the pieces doesn't matter.
         for piece in out.chunks_mut(977) {
-            limiter.process(piece);
+            let loud = own(piece);
+            limiter.process(piece, &loud);
         }
         out
+    }
+
+    /// How loud the sound is when nothing changes it afterwards.
+    fn own(sound: &[[f32; 2]]) -> Vec<f32> {
+        sound.iter().map(|s| s[0].abs().max(s[1].abs())).collect()
     }
 
     #[test]
@@ -151,7 +162,7 @@ mod tests {
     #[test]
     fn what_fits_only_comes_later() {
         let sound: Vec<_> = (0..5000)
-            .map(|n| [(n as f32 * 0.1).sin() * 0.96, (n as f32 * 0.03).cos() * 0.9])
+            .map(|n| [(n as f32 * 0.1).sin() * 0.94, (n as f32 * 0.03).cos() * 0.9])
             .collect();
         let delay = Limiter::new(RATE).delay();
         assert_eq!(limited(&sound)[delay..], sound[..5000 - delay]);
@@ -179,7 +190,8 @@ mod tests {
         let mut limiter = Limiter::new(RATE);
         limiter.on = false;
         let mut sound: Vec<_> = (0..2000).map(|n| [n as f32, -3.0]).collect();
-        limiter.process(&mut sound);
+        let loud = own(&sound);
+        limiter.process(&mut sound, &loud);
         assert_eq!(sound[1239], [1000.0, -3.0]);
         assert_eq!(limiter.delay(), 239);
     }

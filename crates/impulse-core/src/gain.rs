@@ -43,12 +43,9 @@ impl LowShelf {
         }
     }
 
-    /// Gain in dB at a frequency.
-    pub fn response_db(&self, f: f32) -> f32 {
-        if self.gain_db == 0.0 {
-            return 0.0;
-        }
-        let fs = 48000.0f64;
+    /// What a filter at the sample rate `fs` multiplies its last inputs and its
+    /// last outputs with, the latest first.
+    pub fn coefficients(&self, fs: f64) -> ([f64; 3], [f64; 3]) {
         let a = 10f64.powf(self.gain_db as f64 / 40.0);
         let (sw, cw) = (std::f64::consts::TAU * self.freq as f64 / fs).sin_cos();
         let k = a.sqrt() * sw / self.q as f64;
@@ -62,6 +59,16 @@ impl LowShelf {
             -2.0 * (a - 1.0 + (a + 1.0) * cw),
             a + 1.0 + (a - 1.0) * cw - k,
         ];
+        (b, d)
+    }
+
+    /// Gain in dB at a frequency.
+    pub fn response_db(&self, f: f32) -> f32 {
+        if self.gain_db == 0.0 {
+            return 0.0;
+        }
+        let fs = 48000.0f64;
+        let (b, d) = self.coefficients(fs);
         let w = std::f64::consts::TAU * f as f64 / fs;
         let mag = |c: [f64; 3]| {
             let re = c[0] + c[1] * w.cos() + c[2] * (2.0 * w).cos();

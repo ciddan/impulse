@@ -1,7 +1,7 @@
 //! The way of the sound from one device to the other, without the devices.
 
 use super::stretch::Stretch;
-use super::{Limiter, Processor, Sound, BLOCK, CHANNELS, FADE_BLOCKS, RATE};
+use super::{After, Limiter, Processor, Sound, BLOCK, CHANNELS, FADE_BLOCKS, RATE};
 
 /// How much sound to keep ready, in samples. Less would be a shorter delay, but
 /// both devices handle 10 ms at a time, and never at the same moment.
@@ -21,12 +21,18 @@ const PULL: f64 = 2e-6;
 /// The same, for each second that it lasts: the clocks go on differing.
 const LEARN: f64 = 2e-8;
 const MOST_PULL: f64 = 0.002;
+/// How long Equalizer APO may need to use another EQ, with time to spare: it
+/// takes about a second.
+const EQ_BLOCKS: usize = 300;
 
 pub struct Flow {
     processor: Box<Processor>,
     /// What replaces it, and how many blocks ago that began.
     next: Option<(Box<Processor>, usize)>,
     limiter: Limiter,
+    /// What may happen to the sound afterwards. The last is what will, and the
+    /// ones before it may still, for so many blocks.
+    after: Vec<(Box<After>, usize)>,
     stereo: bool,
     /// Blocks since there was more than stereo.
     only_stereo: usize,
@@ -51,6 +57,7 @@ impl Flow {
             processor,
             next: None,
             limiter: Limiter::new(RATE),
+            after: vec![(Box::new(After::nothing()), EQ_BLOCKS)],
             stereo: true,
             only_stereo: 0,
             film: [[0.0; CHANNELS]; BLOCK],
@@ -87,6 +94,12 @@ impl Flow {
             self.processor = next;
         }
         self.next = Some((processor, 0));
+    }
+
+    /// Something else happens to the sound afterwards, now or soon. Until that's
+    /// certain, the sound has to fit both ways.
+    pub fn set_after(&mut self, after: Box<After>) {
+        self.after.push((after, EQ_BLOCKS));
     }
 
     /// Take in what a program plays.
@@ -154,7 +167,19 @@ impl Flow {
                 self.processor = self.next.take().unwrap().0;
             }
         }
-        self.limiter.process(&mut ears);
+        let mut loud = [0.0; BLOCK];
+        let last = self.after.len() - 1;
+        for (n, (after, blocks)) in self.after.iter_mut().enumerate() {
+            after.hear(&ears);
+            if self.limiter.on {
+                after.louder(&mut loud);
+            }
+            if n < last {
+                *blocks -= 1;
+            }
+        }
+        self.after.retain(|(_, blocks)| *blocks > 0);
+        self.limiter.process(&mut ears, &loud);
         self.stretch.put(&ears);
     }
 
@@ -237,6 +262,7 @@ impl Flow {
 mod tests {
     use impulse_core::surround::Amount;
 
+    use super::super::limiter::CEILING_DB;
     use super::super::tests::recording;
     use super::super::Listen;
     use super::*;
@@ -380,6 +406,32 @@ mod tests {
         flow.fill_up();
         assert!(flow.is_ready());
         assert!(flow.take(&mut out, 0.0));
+    }
+
+    /// How loud a film gets that is far too loud, with this done to it.
+    fn loudest(flow: &mut Flow, seconds: f64, gain: f32) -> f32 {
+        let heard = play(flow, seconds, 0.0, |n| [tone(n, 0.05); CHANNELS]);
+        // From when the limiter knows about it.
+        let heard = &heard[heard.len() / 2..];
+        heard.iter().flatten().fold(0f32, |m, v| m.max(v.abs())) * gain
+    }
+
+    #[test]
+    fn loud_films_use_all_the_room_that_the_eq_leaves() {
+        let quieter = |gain: f64| Box::new(After::new([vec![gain], vec![gain]]));
+        let mut flow = Flow::new(processor());
+        let ceiling = 10f32.powf(CEILING_DB as f32 / 20.0);
+        let is_full = |peak: f32| (peak / ceiling - 1.0).abs() < 0.02;
+        assert!(is_full(loudest(&mut flow, 1.0, 1.0)));
+        flow.set_after(quieter(0.7));
+        // Not yet, as Equalizer APO may still do nothing.
+        assert!(is_full(loudest(&mut flow, 1.0, 1.0)));
+        loudest(&mut flow, 3.0, 0.7);
+        assert!(is_full(loudest(&mut flow, 1.0, 0.7)));
+        assert_eq!(flow.after.len(), 1);
+        // The other way at once.
+        flow.set_after(Box::new(After::nothing()));
+        assert!(is_full(loudest(&mut flow, 1.0, 1.0)));
     }
 
     #[test]

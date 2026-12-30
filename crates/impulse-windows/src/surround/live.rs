@@ -24,7 +24,7 @@ use windows::Win32::System::Threading::{
 };
 
 use super::flow::Flow;
-use super::{Processor, Sound, CHANNELS, RATE};
+use super::{After, Processor, Sound, CHANNELS, RATE};
 use crate::devices::ensure_com;
 
 /// A program has stopped when nothing came for this long. Then the echo dies
@@ -53,6 +53,7 @@ pub enum Playing {
 enum Order {
     Sound(Sound),
     Processor(Box<Processor>),
+    After(Box<After>),
     Stop,
 }
 
@@ -122,6 +123,11 @@ impl Live {
     /// Use another head or room.
     pub fn replace(&self, processor: Processor) {
         self.order(Order::Processor(Box::new(processor)));
+    }
+
+    /// Something else happens to the sound afterwards.
+    pub fn set_after(&self, after: After) {
+        self.order(Order::After(Box::new(after)));
     }
 
     pub fn playing(&self) -> Playing {
@@ -216,6 +222,7 @@ impl Player {
             match order {
                 Order::Sound(sound) => self.flow.set(sound),
                 Order::Processor(processor) => self.flow.replace(processor),
+                Order::After(after) => self.flow.set_after(after),
                 Order::Stop => return true,
             }
         }

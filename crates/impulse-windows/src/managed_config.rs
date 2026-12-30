@@ -1,12 +1,26 @@
 //! The config file Impulse writes for Equalizer APO, with a section per device.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
+use impulse_core::gain::LowShelf;
 use impulse_core::profiles;
 use impulse_core::state::{AppState, AssignedProfile};
 
 use crate::devices::AudioDevice;
 use crate::irs;
+
+/// What Equalizer APO does to a device's sound.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeviceEq {
+    pub pre_gain_db: f32,
+    pub shelf: Option<LowShelf>,
+    /// The folder with the impulse response, which can have several rates.
+    pub profile_dir: PathBuf,
+    /// When the impulse response was written: another can have the same name.
+    pub written: Option<SystemTime>,
+}
 
 /// One device's rendered section of the managed config.
 #[derive(Debug, Clone, PartialEq)]
@@ -17,6 +31,8 @@ pub struct DeviceSection {
     pub comment: String,
     /// Filter lines, e.g. "Convolution: profiles\\X\\minphase_48000.wav"
     pub lines: Vec<String>,
+    /// The same as the lines.
+    pub eq: DeviceEq,
 }
 
 /// The sections for every device that can be processed right now. Makes the
@@ -35,16 +51,46 @@ pub fn sections(
             // gets no processing (the UI says so).
             let live = devices.iter().find(|d| d.guid.eq_ignore_ascii_case(guid))?;
             let key = profiles::sanitize_key(&profile.source, &profile.name);
-            let ir_file = irs::for_rate(&profiles_dir.join(&key), live.sample_rate)
+            let profile_dir = profiles_dir.join(&key);
+            let ir_file = irs::for_rate(&profile_dir, live.sample_rate)
                 .inspect_err(|e| eprintln!("no EQ on {}: {e:#}", live.name))
                 .ok()??;
             Some(DeviceSection {
                 device_pattern: device_pattern(guid),
                 comment: format!("{} -> {} ({})", live.name, profile.name, profile.source),
                 lines: lines(state, profile, &key, &ir_file),
+                eq: DeviceEq {
+                    pre_gain_db: state.pre_gain_db(profile).min(0.0),
+                    shelf: has_shelf(profile)
+                        .then(|| LowShelf::like_eapo(profile.bass_gain_db, profile.bass_fc)),
+                    written: profile_dir
+                        .join(&ir_file)
+                        .metadata()
+                        .and_then(|file| file.modified())
+                        .ok(),
+                    profile_dir,
+                },
             })
         })
         .collect()
+}
+
+/// What Equalizer APO does with these sections, by the devices' GUIDs in lower
+/// case. `works_on` says whether it processes a device at all.
+pub fn eqs(
+    enabled: bool,
+    sections: &[DeviceSection],
+    works_on: impl Fn(&str) -> bool,
+) -> HashMap<String, DeviceEq> {
+    sections
+        .iter()
+        .filter(|s| enabled && works_on(&s.device_pattern))
+        .map(|s| (s.device_pattern.clone(), s.eq.clone()))
+        .collect()
+}
+
+fn has_shelf(profile: &AssignedProfile) -> bool {
+    profile.bass_gain_db.abs() >= 0.05
 }
 
 fn lines(state: &AppState, profile: &AssignedProfile, key: &str, ir_file: &str) -> Vec<String> {
@@ -56,7 +102,7 @@ fn lines(state: &AppState, profile: &AssignedProfile, key: &str, ir_file: &str) 
     lines.push(format!("Convolution: profiles\\{}\\{}", key, ir_file));
     // Bass shelf goes after the convolver — EAPO applies filters in
     // config order.
-    if profile.bass_gain_db.abs() >= 0.05 {
+    if has_shelf(profile) {
         lines.push(format!(
             "Filter 1: ON LS Fc {:.0} Hz Gain {:.1} dB",
             profile.bass_fc, profile.bass_gain_db
@@ -286,10 +332,33 @@ mod tests {
             device_pattern: "ab".into(),
             comment: "DAC".into(),
             lines: vec!["Preamp: -3.0 dB".into()],
+            eq: DeviceEq {
+                pre_gain_db: -3.0,
+                shelf: None,
+                profile_dir: PathBuf::new(),
+                written: None,
+            },
         };
         for content in [render(false, &[section]), render(true, &[])] {
             assert!(content.lines().all(|line| line.starts_with('#')));
         }
+    }
+
+    #[test]
+    fn others_can_know_what_it_does_to_a_device() {
+        let profiles = both_rates("eqs");
+        let mut st = edition_xs();
+        st.set_bass_shelf(GUID, 6.0, 150.0);
+        let sections = sections(&st, &[device(GUID, "DAC", 48000)], &profiles);
+        let guid = GUID.to_lowercase();
+        let all = eqs(true, &sections, |device| device == guid);
+        let eq = &all[&guid];
+        assert_eq!(eq.pre_gain_db, -9.0);
+        assert_eq!(eq.shelf, Some(LowShelf::like_eapo(6.0, 150.0)));
+        assert_eq!(eq.profile_dir, profiles.join(EDITION_XS));
+        assert!(eq.written.is_some());
+        assert!(eqs(false, &sections, |_| true).is_empty());
+        assert!(eqs(true, &sections, |_| false).is_empty());
     }
 
     #[test]

@@ -83,7 +83,8 @@ fn main() -> Result<()> {
         let start = Instant::now();
         processor.process(&film, &mut ears);
         let mut limited = ears;
-        limiter.process(&mut limited);
+        let loud = ears.map(|[left, right]| left.abs().max(right.abs()));
+        limiter.process(&mut limited, &loud);
         times.push(start.elapsed().as_secs_f64() * 1000.0);
         before.push(ears.iter().flatten().fold(0f32, |m, v| m.max(v.abs())));
         for v in limited.iter().flatten() {
@@ -100,7 +101,7 @@ fn main() -> Result<()> {
         times[times.len() - 1],
         times.iter().sum::<f64>() / times.len() as f64 / block * 100.0
     );
-    let over = before.iter().filter(|v| **v > 0.966).count();
+    let over = before.iter().filter(|v| **v > 0.944).count();
     let peak = before.iter().fold(0f32, |m, v| m.max(*v));
     println!(
         "loudest: {:.2} dB, without the limiter {:.2} dB and over in {:.1} % of the blocks",

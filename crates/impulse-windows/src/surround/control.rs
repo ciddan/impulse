@@ -1,8 +1,11 @@
 //! The settings for surround sound, and what follows from them.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use impulse_core::ash;
@@ -10,8 +13,9 @@ use impulse_core::surround::Amount;
 use serde::{Deserialize, Serialize};
 
 use super::live::{self, Live, Playing};
-use super::{recordings, Listen, Processor, Sound};
+use super::{recordings, After, Listen, Processor, Sound};
 use crate::devices::{self, AudioDevice};
+use crate::managed_config::DeviceEq;
 
 /// What films sound like: a head, and maybe a room.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -116,18 +120,44 @@ pub struct View {
     pub playing: Playing,
 }
 
+/// What is still on its way to the headphones was made for the EQ before, so
+/// let it be heard before the EQ changes.
+const ON_ITS_WAY: Duration = Duration::from_millis(150);
+
 struct Running {
     from: String,
     to: String,
+    /// The headphones' GUID, and what Equalizer APO does to them.
+    guid: String,
+    eq: Option<DeviceEq>,
     head: String,
     room: Option<String>,
     live: Live,
+}
+
+impl Running {
+    /// Returns whether that's different from before.
+    fn follow(&mut self, eqs: &HashMap<String, DeviceEq>) -> bool {
+        let eq = eqs.get(&self.guid.to_lowercase());
+        if eq == self.eq.as_ref() {
+            return false;
+        }
+        let after = eq.map_or_else(|| Ok(After::nothing()), After::eq);
+        self.live.set_after(after.unwrap_or_else(|e| {
+            eprintln!("can't know how loud films will be: {e:#}");
+            After::nothing()
+        }));
+        self.eq = eq.cloned();
+        true
+    }
 }
 
 pub struct Surround {
     data_dir: PathBuf,
     settings: Mutex<Settings>,
     running: Mutex<Option<Running>>,
+    /// What Equalizer APO does to each device, by GUID.
+    eqs: Mutex<HashMap<String, DeviceEq>>,
     /// Why nothing plays, when it should.
     problem: Mutex<Option<String>>,
     changed: Arc<dyn Fn() + Send + Sync>,
@@ -162,6 +192,7 @@ impl Surround {
             settings: Mutex::new(Settings::load(&data_dir)),
             data_dir,
             running: Mutex::default(),
+            eqs: Mutex::default(),
             problem: Mutex::default(),
             changed: Arc::new(changed),
         }
@@ -257,6 +288,17 @@ impl Surround {
         self.update();
     }
 
+    /// Equalizer APO will do this to the devices, as soon as this returns.
+    pub fn set_eqs(&self, eqs: &HashMap<String, DeviceEq>) {
+        *self.eqs.lock().unwrap() = eqs.clone();
+        let mut running = self.running.lock().unwrap();
+        let changed = running.as_mut().is_some_and(|now| now.follow(eqs));
+        drop(running);
+        if changed {
+            thread::sleep(ON_ITS_WAY);
+        }
+    }
+
     /// Play as the settings and the devices are now.
     pub fn update(&self) {
         let mut running = self.running.lock().unwrap();
@@ -314,15 +356,18 @@ impl Surround {
                 *running = None;
                 let changed = self.changed.clone();
                 let (from, to) = (cable.id.clone(), headphones.id.clone());
-                *running = Some(Running {
+                let new = running.insert(Running {
                     live: Live::start(from.clone(), to.clone(), processor, None, move || {
                         changed()
                     })?,
                     from,
                     to,
+                    guid: headphones.guid.clone(),
+                    eq: None,
                     head: head.clone(),
                     room: room.clone(),
                 });
+                new.follow(&self.eqs.lock().unwrap());
             }
         }
         Ok(())

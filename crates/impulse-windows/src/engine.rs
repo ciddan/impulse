@@ -1,8 +1,9 @@
 //! Everything Impulse can do, for whatever shows it: a window or a tray menu.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -13,7 +14,8 @@ use impulse_core::profiles::{self, CURVES_FILE, CUSTOM_SOURCE};
 use impulse_core::state::{self, AppState, AssignedProfile};
 
 use crate::devices::{self, AudioDevice};
-use crate::{eapo, irs, managed_config};
+use crate::managed_config::{self, DeviceEq};
+use crate::{eapo, irs};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceView {
@@ -53,7 +55,12 @@ pub struct Engine {
     /// Every device seen so far, as it was last. Held while the managed config
     /// is written, so that an older version never replaces a newer one.
     seen: Mutex<Vec<AudioDevice>>,
+    /// Who hears what Equalizer APO does, and what they heard last.
+    listener: OnceLock<Listener>,
+    told: Mutex<HashMap<String, DeviceEq>>,
 }
+
+type Listener = Box<dyn Fn(&HashMap<String, DeviceEq>) + Send + Sync>;
 
 fn device_rate(guid: &str) -> Result<Option<u32>> {
     Ok(devices::list_render_devices()?
@@ -70,7 +77,27 @@ impl Engine {
             data_dir,
             config_dir: None,
             seen: Mutex::default(),
+            listener: OnceLock::new(),
+            told: Mutex::default(),
         }
+    }
+
+    /// `listener` gets what Equalizer APO does to each device, by GUID. It's
+    /// called before every change, which waits until it returns. Only one can
+    /// listen.
+    pub fn before_eq_changes(
+        &self,
+        listener: impl Fn(&HashMap<String, DeviceEq>) + Send + Sync + 'static,
+    ) {
+        let _ = self.listener.set(Box::new(listener));
+    }
+
+    /// Returns what was told before.
+    fn tell(&self, eqs: HashMap<String, DeviceEq>) -> HashMap<String, DeviceEq> {
+        if let Some(listener) = self.listener.get() {
+            listener(&eqs);
+        }
+        std::mem::replace(&mut self.told.lock().unwrap(), eqs)
     }
 
     /// Like `open`, but with a folder that stands in for Equalizer APO's own.
@@ -124,10 +151,12 @@ impl Engine {
     /// back in would play without EQ and headroom, and so maybe louder, until
     /// Equalizer APO has read the new config.
     pub fn regenerate(&self) -> Result<()> {
-        let Some(config_dir) = self.eapo().config_dir else {
+        let eapo_status = self.eapo();
+        let mut seen = self.seen.lock().unwrap();
+        let Some(config_dir) = eapo_status.config_dir else {
+            self.tell(HashMap::new());
             return Ok(()); // Nothing to write without an EAPO install.
         };
-        let mut seen = self.seen.lock().unwrap();
         let st = self.state().clone();
         match devices::list_render_devices() {
             Ok(now) => remember(&mut seen, now),
@@ -137,7 +166,14 @@ impl Engine {
             Err(_) => {}
         }
         let sections = managed_config::sections(&st, &seen, &eapo::profiles_dir(&config_dir));
+        let enabled = st.master_enabled && eapo_status.include_installed;
+        let before = self.tell(managed_config::eqs(
+            enabled,
+            &sections,
+            eapo::device_enabled,
+        ));
         eapo::write_managed_config(&config_dir, st.master_enabled, &sections)
+            .inspect_err(|_| drop(self.tell(before)))
     }
 
     pub fn status(&self) -> Result<Status> {
@@ -486,6 +522,23 @@ mod tests {
             .unwrap();
         engine.regenerate().unwrap();
         assert_eq!(written(), long_ago);
+    }
+
+    #[test]
+    fn the_listener_hears_of_a_change_before_it_is_made() {
+        let dir = test_dir("engine-listener");
+        let config_dir = dir.join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        let engine = Engine::open_with_config_dir(dir, config_dir.to_str().unwrap().into());
+        let file = config_dir.join("Impulse").join("Impulse.txt");
+        let (heard, hears) = std::sync::mpsc::channel();
+        engine.before_eq_changes(move |eqs| {
+            heard.send((eqs.len(), file.exists())).unwrap();
+        });
+        let _ = engine.set_master(false);
+        assert_eq!(hears.try_recv(), Ok((0, false)));
+        engine.regenerate().unwrap();
+        assert_eq!(hears.try_recv(), Ok((0, true)));
     }
 
     #[test]

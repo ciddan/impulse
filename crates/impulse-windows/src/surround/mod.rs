@@ -13,6 +13,7 @@
 //! The Linux app has PipeWire do the same: see its `films.rs`. The levels are the
 //! same too, so films are equally loud in both.
 
+mod after;
 mod control;
 mod convolver;
 mod flow;
@@ -27,6 +28,7 @@ use impulse_core::surround::{Amount, Balance, Ears, Place, Recording, ROOM_BASS_
 
 use serde::{Deserialize, Serialize};
 
+pub use after::After;
 pub use control::{Cable, Settings, Space, Surround, View};
 use convolver::Convolver;
 pub use convolver::BLOCK;

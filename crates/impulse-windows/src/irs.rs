@@ -92,8 +92,9 @@ fn best_source(originals: &[u32], rate: u32) -> Option<u32> {
         .max_by_key(|from| (rate.is_multiple_of(*from), *from))
 }
 
-fn convert(from: &Path, to: &Path, rate: u32) -> Result<()> {
-    let mut reader = WavReader::open(from)?;
+/// A file's samples, with its channels taking turns.
+fn read(file: &Path) -> Result<(WavSpec, Vec<f64>)> {
+    let mut reader = WavReader::open(file)?;
     let spec = reader.spec();
     let samples: Vec<f64> = match spec.sample_format {
         SampleFormat::Float => reader
@@ -108,8 +109,27 @@ fn convert(from: &Path, to: &Path, rate: u32) -> Result<()> {
                 .collect::<Result<_, _>>()?
         }
     };
-    if samples.is_empty() || spec.sample_rate == 0 || rate == 0 {
+    if samples.is_empty() || spec.sample_rate == 0 {
         bail!("it has no samples");
+    }
+    Ok((spec, samples))
+}
+
+/// What an impulse response has for each ear.
+pub fn ears(file: &Path) -> Result<[Vec<f64>; 2]> {
+    let (spec, samples) = read(file).with_context(|| format!("read {}", file.display()))?;
+    let channels = usize::from(spec.channels);
+    // With only one channel, it's for both.
+    Ok([0, 1].map(|ear| {
+        let taps = samples.iter().skip(ear.min(channels - 1));
+        taps.step_by(channels).copied().collect()
+    }))
+}
+
+fn convert(from: &Path, to: &Path, rate: u32) -> Result<()> {
+    let (spec, samples) = read(from)?;
+    if rate == 0 {
+        bail!("the device has no sample rate");
     }
     let channels = usize::from(spec.channels);
     let converted: Vec<Vec<f64>> = (0..channels)

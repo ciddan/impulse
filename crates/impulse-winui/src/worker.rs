@@ -57,9 +57,12 @@ impl Worker {
         let surround = Surround::open(data_dir, move || {
             let _ = playing_jobs.send(Job::PlayingChanged);
         });
+        let surround = Arc::new(surround);
+        let limits = surround.clone();
+        engine.before_eq_changes(move |eqs| limits.set_eqs(eqs));
         let hands = Hands {
             engine,
-            surround: Arc::new(surround),
+            surround,
             window,
             updater: updater.clone(),
             failed: Arc::new(failed),
