@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use impulse_core::ash;
+use impulse_core::{ash, heads as people};
 use relm4::adw::prelude::*;
 use relm4::{adw, gtk, Sender};
 
@@ -114,9 +114,15 @@ impl SurroundPage {
         open(&head, || Msg::ChooseHead);
         let group = adw::PreferencesGroup::builder()
             .title("Head")
-            .description("Your head and ears shape how you hear direction. Try each one, and keep the one where sounds seem to come from the right place.")
+            .description("Your head and ears shape how you hear direction. With a head like yours, sounds seem to come from the right place.")
             .build();
         group.add(&head);
+        let guide = adw::ActionRow::builder()
+            .title("Find the head that suits you")
+            .subtitle("Listen to a few sounds and pick the best ones")
+            .build();
+        open(&guide, || Msg::FindMyHead);
+        group.add(&guide);
         page.append(&group);
 
         Self {
@@ -181,6 +187,9 @@ fn room_name(space: &Space) -> String {
 }
 
 fn head_name(id: &str) -> String {
+    if people::find(id).is_some() {
+        return MY_HEAD.into();
+    }
     match ash::HEADS.iter().find(|h| h.id == id) {
         Some(h) => h.name.into(),
         None => id.into(),
@@ -188,6 +197,7 @@ fn head_name(id: &str) -> String {
 }
 
 const NO_ROOM: &str = "No Room";
+const MY_HEAD: &str = "My Head";
 const OWN: &str = "Your own file";
 
 /// Something to pick from the list of rooms or heads.
@@ -225,13 +235,18 @@ fn rooms(own: Vec<String>) -> Vec<Item> {
         .collect()
 }
 
-fn heads(own: Vec<String>) -> Vec<Item> {
+fn heads(own: Vec<String>, my_head: Option<&String>) -> Vec<Item> {
+    let mine = my_head.map(|id| Item {
+        id: Some(id.clone()),
+        name: MY_HEAD.into(),
+        about: "The one you picked in the guide".into(),
+    });
     let all = ash::HEADS.iter().map(|h| Item {
         id: Some(h.id.into()),
         name: h.name.into(),
         about: h.kind.into(),
     });
-    all.chain(own_items(own)).collect()
+    mine.into_iter().chain(all).chain(own_items(own)).collect()
 }
 
 /// `own` are the user's own recordings.
@@ -258,7 +273,8 @@ pub fn choose_head(
     input: &Sender<Msg>,
 ) {
     let current = Some(space.head.clone());
-    choose(parent, "Head", heads(own), current, input, |id| {
+    let items = heads(own, space.my_head.as_ref());
+    choose(parent, "Head", items, current, input, |id| {
         Msg::Head(id.unwrap_or_default())
     });
 }
@@ -306,7 +322,7 @@ fn choose(
         },
     );
     let credit = gtk::Label::builder()
-        .label(ash::CREDIT)
+        .label(format!("{}\n{}", ash::CREDIT, people::CREDIT))
         .wrap(true)
         .justify(gtk::Justification::Center)
         .css_classes(["dim-label", "caption"])
@@ -391,9 +407,15 @@ mod tests {
         assert_eq!((rooms[0].name.as_str(), &rooms[0].id), (NO_ROOM, &None));
         assert_eq!(rooms[1].name, "Mine");
         assert_eq!(rooms.len(), 2 + ash::ROOMS.len());
-        let heads = heads(vec!["Mine".into()]);
-        assert_eq!(heads.last().unwrap().name, "Mine");
-        assert_eq!(heads[0].name, "KEMAR");
+        let own = || vec!["Mine".to_string()];
+        let without = heads(own(), None);
+        assert_eq!(without.last().unwrap().name, "Mine");
+        assert_eq!(without[0].name, "KEMAR");
+        let with = heads(own(), Some(&"hutubs_pp32".into()));
+        assert_eq!(
+            (with[0].name.as_str(), with.len()),
+            (MY_HEAD, without.len() + 1)
+        );
     }
 
     #[test]
@@ -405,5 +427,6 @@ mod tests {
         space.room = Some("Mine".into());
         assert_eq!(room_name(&space), "Mine");
         assert_eq!(head_name(&space.head), "KEMAR");
+        assert_eq!(head_name(people::HEADS[4].id), MY_HEAD);
     }
 }

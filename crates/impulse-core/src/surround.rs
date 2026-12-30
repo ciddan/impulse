@@ -6,6 +6,8 @@
 //! is the room, a separate layer to add as much of as you like. The two may come
 //! from different recordings.
 
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Read, Seek, Write};
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
@@ -83,8 +85,10 @@ pub struct Recording {
 
 impl Recording {
     pub fn read(file: &Path) -> Result<Self> {
-        let (rate, channels) =
-            read_wav(file).with_context(|| format!("read {}", file.display()))?;
+        let wav = File::open(file).map_err(anyhow::Error::from);
+        let (rate, channels) = wav
+            .and_then(|f| read_wav(BufReader::new(f)))
+            .with_context(|| format!("read {}", file.display()))?;
         if channels.len() != CHANNELS {
             bail!(
                 "This file has {} channels. Impulse needs the {CHANNELS} of a HeSuVi file.",
@@ -393,8 +397,8 @@ fn add_up(
 }
 
 /// Every channel of a WAV file, between -1 and 1.
-fn read_wav(file: &Path) -> Result<(u32, Vec<Vec<f64>>)> {
-    let mut wav = hound::WavReader::open(file)?;
+pub(crate) fn read_wav(from: impl Read) -> Result<(u32, Vec<Vec<f64>>)> {
+    let mut wav = hound::WavReader::new(from)?;
     let spec = wav.spec();
     let all: Vec<f64> = match spec.sample_format {
         hound::SampleFormat::Float => wav
@@ -415,13 +419,17 @@ fn read_wav(file: &Path) -> Result<(u32, Vec<Vec<f64>>)> {
 
 /// Write one sound per ear and place, as [`Place::channels`] says.
 pub fn write_ears(file: &Path, rate: u32, ears: &Ears) -> Result<()> {
+    write_wav(BufWriter::new(File::create(file)?), rate, ears)
+}
+
+pub(crate) fn write_wav(to: impl Write + Seek, rate: u32, ears: &Ears) -> Result<()> {
     let spec = hound::WavSpec {
         channels: ears.len() as u16,
         sample_rate: rate,
         bits_per_sample: 32,
         sample_format: hound::SampleFormat::Float,
     };
-    let mut wav = hound::WavWriter::create(file, spec)?;
+    let mut wav = hound::WavWriter::new(to, spec)?;
     let length = ears.iter().map(Vec::len).max().unwrap_or(0);
     for n in 0..length {
         for ear in ears {

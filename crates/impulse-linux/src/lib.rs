@@ -2,6 +2,7 @@
 //! output device, so it carries on when the window is closed.
 #![cfg(target_os = "linux")]
 
+pub mod audition;
 pub mod engine;
 pub mod films;
 pub mod filter_chain;

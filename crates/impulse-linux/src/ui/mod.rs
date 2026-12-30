@@ -1,6 +1,7 @@
 mod add;
 mod app;
 mod chart;
+mod guide;
 mod picker;
 mod slider;
 mod surround;

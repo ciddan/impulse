@@ -19,8 +19,8 @@ use impulse_linux::status::{Guard, Sound};
 use impulse_linux::{guard, login, profiles, spaces, worker};
 
 use super::add::{self, Choice};
-use super::surround;
 use super::view::Widgets;
+use super::{guide, surround};
 
 #[derive(Debug)]
 pub enum Msg {
@@ -52,6 +52,9 @@ pub enum Msg {
     ChooseHead,
     Room(Option<String>),
     Head(String),
+    FindMyHead,
+    /// The guide found this one.
+    MyHead(String),
     RoomAmount(f64),
     RoomVoices(f64),
     RoomBass(bool),
@@ -61,6 +64,7 @@ pub enum Msg {
     AddRecording(PathBuf, fn(Option<String>) -> Msg),
     /// Set up the sound at login, or not.
     AtLogin(bool),
+    Say(&'static str),
     Close,
 }
 
@@ -414,6 +418,14 @@ impl Component for App {
                     self.fetch(widgets, &sender, head.clone(), Msg::Head(head));
                 }
             }
+            Msg::FindMyHead => {
+                guide::open(root, self.settings.surround, sender.input_sender());
+            }
+            Msg::MyHead(head) => {
+                self.settings.space.my_head = Some(head.clone());
+                sender.input(Msg::Head(head));
+            }
+            Msg::Say(text) => widgets.say(text),
             Msg::RoomAmount(v) => {
                 self.settings.space.amount = v as f32;
                 self.commit(widgets);

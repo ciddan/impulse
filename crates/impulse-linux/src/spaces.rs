@@ -9,8 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use impulse_core::ash;
 use impulse_core::surround::{write_ears, Balance, Recording};
+use impulse_core::{ash, heads};
 use serde::{Deserialize, Serialize};
 
 /// Change this when files are prepared differently, so old ones are replaced.
@@ -39,11 +39,15 @@ pub fn recording_file(data_dir: &Path, name: &str) -> PathBuf {
         .join(format!("{name}.wav"))
 }
 
-/// Download a recording, unless it is here already.
+/// Get a recording, unless it is here already: some come with Impulse, others are
+/// downloaded.
 pub async fn fetch(data_dir: &Path, name: &str) -> Result<()> {
     let file = recording_file(data_dir, name);
     if !file.is_file() {
-        let bytes = ash::download(name).await?;
+        let bytes = match heads::find(name) {
+            Some(head) => head.recording(),
+            None => ash::download(name).await?,
+        };
         store(&file, &bytes)?;
     }
     Ok(())
@@ -73,7 +77,7 @@ pub fn add_own(data_dir: &Path, file: &Path) -> Result<String> {
             n => format!("{stem} {n}"),
         };
         let stored = recording_file(data_dir, &name);
-        if ash::has(&name) {
+        if comes_with_impulse(&name) {
             continue;
         }
         match fs::read(&stored) {
@@ -89,6 +93,10 @@ pub fn add_own(data_dir: &Path, file: &Path) -> Result<String> {
     bail!("There are too many files called {stem}")
 }
 
+fn comes_with_impulse(name: &str) -> bool {
+    ash::has(name) || heads::find(name).is_some()
+}
+
 /// Names of the user's own recordings, each both a head and a room.
 pub fn own(data_dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(data_dir.join("surround/recordings"))
@@ -96,7 +104,7 @@ pub fn own(data_dir: &Path) -> Vec<String> {
         .flatten()
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .filter_map(|f| Some(f.strip_suffix(".wav")?.to_string()))
-        .filter(|name| !ash::has(name))
+        .filter(|name| !comes_with_impulse(name))
         .collect();
     names.sort_by_key(|n| n.to_lowercase());
     names
@@ -213,6 +221,16 @@ pub(crate) mod tests {
         fs::write(&file, "not audio").unwrap();
         assert!(add_own(&dir, &file).is_err());
         assert_eq!(own(&dir).len(), 4, "nothing is left of a bad file");
+    }
+
+    #[test]
+    fn heads_from_the_guide_need_no_download() {
+        let dir = recordings("guide-head");
+        let head = heads::HEADS[3].id;
+        let fetching = relm4::tokio::runtime::Runtime::new().unwrap();
+        fetching.block_on(fetch(&dir, head)).unwrap();
+        assert!(prepare(&dir, head, None).unwrap().head.is_file());
+        assert_eq!(own(&dir), [HEAD, ROOM], "it isn't the user's own file");
     }
 
     #[test]

@@ -65,6 +65,8 @@ impl Headphones {
 #[serde(default)]
 pub struct Space {
     pub head: String,
+    /// What the guide found, to go back to after trying others.
+    pub my_head: Option<String>,
     pub room: Option<String>,
     /// How much of the room, from 0 to 1.
     pub amount: f32,
@@ -81,6 +83,7 @@ impl Default for Space {
     fn default() -> Self {
         Self {
             head: DEFAULT_HEAD.into(),
+            my_head: None,
             room: None,
             amount: 1.0,
             voices: 0.3,
