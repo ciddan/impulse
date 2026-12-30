@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::thread::sleep;
 use std::time::Duration;
 
+use impulse_core::heads::{Head, CIRCLE, HEADS, RATE};
 use impulse_linux::audition::{Audition, NODE_NAME};
 use impulse_linux::engine::{Engine, Runner};
 use impulse_linux::pipewire::Snapshot;
@@ -42,19 +43,16 @@ fn the_sound_gets_the_eq_and_fits_the_picture() {
     let audition = Audition::start(move || tell.store(true, Ordering::Relaxed)).unwrap();
     sleep(Duration::from_millis(2500));
     assert_eq!(audition.angle(), None);
-    let mut turns = Vec::new();
+    let mut seen = Vec::new();
     for head in [0, 8] {
         audition.play(Some(head));
         let end = tape.now() + 2.0;
-        let mut last = None;
         while tape.now() < end {
-            let angle = audition.angle();
-            // The dot waits in front for the first burst.
-            if angle > last && angle > Some(0.0) {
-                turns.push(tape.now());
+            // The dot waits in front until the sound gets there.
+            if let Some(angle) = audition.angle().filter(|a| *a > 0.0) {
+                seen.push((tape.now(), head, angle));
             }
-            last = angle;
-            sleep(Duration::from_millis(1));
+            sleep(Duration::from_millis(7));
         }
     }
     let snapshot = Snapshot::now().unwrap();
@@ -87,22 +85,38 @@ fn the_sound_gets_the_eq_and_fits_the_picture() {
 
     let recorded = tape.stop(&mut running);
     assert_eq!(recorded.peak(crashed, crashed + 1.0), 0.0);
-    assert!(turns.len() > 20, "{}", turns.len());
-    // Every burst is heard when the dot gets to its place.
-    let mut late: Vec<f64> = Vec::new();
-    for turn in turns {
-        let window = |ms: i32| {
-            let from = turn + ms as f64 / 1000.0;
+    assert!(seen.len() > 200, "{}", seen.len());
+    // What is heard fits what the dot's place should sound like.
+    let circles: Vec<_> = HEADS.iter().map(Head::circle).collect();
+    let expected: Vec<f64> = seen
+        .iter()
+        .map(|(_, head, angle)| {
+            let start = (angle / 360.0 * CIRCLE as f64) as usize;
+            let part = circles[*head].iter().cycle().skip(start);
+            let part = part.take(RATE as usize / 200).flatten();
+            part.fold(0.0f32, |m, v| m.max(v.abs())) as f64
+        })
+        .collect();
+    let fit = |ms: i32| {
+        let heard = seen.iter().map(|(at, ..)| {
+            let from = at + ms as f64 / 1000.0;
             recorded.peak(from, from + 0.005)
-        };
-        let loudest = (-80..80).step_by(5).map(window).fold(0.0, f64::max);
-        let start = (-80..80).step_by(5).find(|ms| window(*ms) > 0.3 * loudest);
-        assert!(loudest > 0.005, "silent at {turn}");
-        late.push(start.unwrap() as f64);
-    }
-    late.sort_by(f64::total_cmp);
-    let middle = late[late.len() / 2];
-    eprintln!("the sound comes {middle} ms after the picture");
-    assert!(middle.abs() <= 60.0, "{late:?}");
+        });
+        likeness(&heard.collect::<Vec<_>>(), &expected)
+    };
+    let late = (-150..=150).max_by(|a, b| fit(*a).total_cmp(&fit(*b)));
+    let late = late.unwrap();
+    eprintln!("the sound comes {late} ms after the picture: {}", fit(late));
+    assert!(fit(late) > 0.8, "{}", fit(late));
+    assert!(late.abs() <= 60, "{late} ms");
     let _ = std::fs::remove_dir_all(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
+}
+
+/// 1 if the two go up and down together, 0 if they have nothing to do with each other.
+fn likeness(a: &[f64], b: &[f64]) -> f64 {
+    let mean = |x: &[f64]| x.iter().sum::<f64>() / x.len() as f64;
+    let (ma, mb) = (mean(a), mean(b));
+    let both: f64 = a.iter().zip(b).map(|(a, b)| (a - ma) * (b - mb)).sum();
+    let spread = |x: &[f64], m: f64| x.iter().map(|v| (v - m).powi(2)).sum::<f64>();
+    both / (spread(a, ma) * spread(b, mb)).sqrt()
 }

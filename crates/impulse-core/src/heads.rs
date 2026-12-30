@@ -1,7 +1,7 @@
 //! Real people's heads to find one's own among, and the sound to do it with.
 //! Where they come from is in `heads/README.md`.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 use std::io::Cursor;
 
 use crate::fft::{samples, spectrum, Complex};
@@ -88,18 +88,26 @@ impl Head {
     /// repeated without a break.
     pub fn circle(&self) -> Vec<[f32; 2]> {
         let ears = self.ears();
-        let burst = spectrum(&burst(), SIZE);
-        let mut sound = vec![[0.0; 2]; DIRECTIONS * STEP];
+        let mut noise = noise();
+        let mut sound = vec![[0.0; 2]; CIRCLE];
         let mut power = 0.0;
         for step in 0..DIRECTIONS {
+            // Each direction fades into the next one, and is alone at its own place.
+            let start = (step + DIRECTIONS - 1) * STEP;
+            let piece: Vec<f64> = noise()
+                .into_iter()
+                .take(2 * STEP)
+                .enumerate()
+                .map(|(n, v)| v * (PI * n as f64 / (2 * STEP) as f64).sin() * swell(start + n))
+                .collect();
+            let piece = spectrum(&piece, SIZE);
             let direction = (DIRECTIONS - step) % DIRECTIONS;
             for ear in 0..2 {
                 let heard = spectrum(&ears[2 * direction + ear], SIZE);
-                let heard: Vec<_> = heard.iter().zip(&burst).map(|(a, b)| *a * *b).collect();
+                let heard: Vec<_> = heard.iter().zip(&piece).map(|(a, b)| *a * *b).collect();
                 power += loudness(&heard);
-                // It has died away long before the next one starts.
-                for (n, v) in samples(&heard).into_iter().take(STEP).enumerate() {
-                    sound[step * STEP + n][ear] = v;
+                for (n, v) in samples(&heard).into_iter().enumerate() {
+                    sound[(start + n) % CIRCLE][ear] += v;
                 }
             }
         }
@@ -112,35 +120,39 @@ impl Head {
     }
 }
 
-/// Samples between two directions: six seconds for the whole circle.
-pub const STEP: usize = 8000;
+/// Samples between two directions.
+const STEP: usize = 8000;
+/// Samples for the whole circle: six seconds.
+pub const CIRCLE: usize = DIRECTIONS * STEP;
+/// Room for a piece of noise and what the head adds to its end.
 const SIZE: usize = 16384;
 /// About as loud as speech in a film.
 const LEVEL_DB: f64 = -30.0;
 /// The sound has every frequency that tells direction, and no bass.
-const BAND: (f64, f64) = (250.0, 16000.0);
+const BAND: (f64, f64) = (150.0, 16000.0);
 
-/// A short burst of noise, a bit like a shaker. Always the same one.
-fn burst() -> Vec<f64> {
+/// Pieces of soft noise, a bit like the sea. Always the same ones.
+fn noise() -> impl FnMut() -> Vec<f64> {
     let mut seed = 1u32;
-    let mut noise = vec![Complex::default(); SIZE / 2 + 1];
-    for (k, v) in noise.iter_mut().enumerate() {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        let f = k as f64 * RATE as f64 / SIZE as f64;
-        if f > BAND.0 && f < BAND.1 {
-            // As much in every octave.
-            let angle = TAU * seed as f64 / u32::MAX as f64;
-            *v = Complex::turn(angle).times(f.powf(-0.5));
+    move || {
+        let mut noise = vec![Complex::default(); SIZE / 2 + 1];
+        for (k, v) in noise.iter_mut().enumerate() {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let f = k as f64 * RATE as f64 / SIZE as f64;
+            if f > BAND.0 && f < BAND.1 {
+                // A little less in every octave, so it doesn't hiss.
+                let angle = TAU * seed as f64 / u32::MAX as f64;
+                *v = Complex::turn(angle).times(f.powf(-0.75));
+            }
         }
+        samples(&noise)
     }
-    let ms = |n: usize| n as f64 * 1000.0 / RATE as f64;
-    let shape = |n: usize| (ms(n) / 4.0).min(1.0) * (-ms(n) / 25.0).exp();
-    let fade = |n: usize| ((130.0 - ms(n)) / 20.0).clamp(0.0, 1.0);
-    let noise = samples(&noise).into_iter().enumerate();
-    noise
-        .map(|(n, v)| v * shape(n) * fade(n))
-        .take(STEP - 400)
-        .collect()
+}
+
+/// The sound comes and goes once a second, which makes it easier to follow.
+fn swell(sample: usize) -> f64 {
+    let wave = 0.5 - 0.5 * (TAU * sample as f64 / RATE as f64).cos();
+    0.3 + 0.7 * wave
 }
 
 /// The power of a sound, with treble counting more, as loudness meters do.
@@ -192,19 +204,19 @@ mod tests {
             let sound = h.circle();
             assert_eq!(sound.len(), 6 * RATE as usize);
             let louder_right = |degrees: usize| {
-                let start = degrees / 10 * STEP;
+                let start = degrees / 10 * STEP + CIRCLE - STEP / 2;
                 let ear = |e: usize| -> f32 {
-                    let step = &sound[start..start + STEP];
-                    step.iter().map(|v| v[e] * v[e]).sum()
+                    let around = sound.iter().cycle().skip(start).take(STEP);
+                    around.map(|v| v[e] * v[e]).sum()
                 };
                 10.0 * (ear(1) / ear(0)).log10()
             };
-            for (degrees, right) in [(0, 0.0), (180, 0.0), (90, 10.0), (270, -10.0)] {
+            for (degrees, right) in [(0, 0.0), (180, 0.0), (90, 1.0), (270, -1.0)] {
                 let db = louder_right(degrees);
                 let fits = if right == 0.0 {
-                    db.abs() < 4.0
+                    db.abs() < 2.0
                 } else {
-                    db * right > 50.0
+                    db * right > 4.0
                 };
                 assert!(fits, "{} at {degrees}: {db}", h.id);
             }
@@ -220,10 +232,19 @@ mod tests {
             let db = 10.0 * (power / sound.len() as f32).log10();
             assert!((-34.0..=-30.0).contains(&db), "{}: {db}", h.id);
             assert!(peak < 0.5, "{}: {peak}", h.id);
-            // Silence at the seams, so there are no clicks.
-            for step in sound.chunks(STEP) {
-                assert!(step[STEP - 1].iter().all(|v| v.abs() < 1e-4));
-            }
+        }
+    }
+
+    #[test]
+    fn nothing_clicks_not_even_when_it_starts_over() {
+        for h in &HEADS {
+            let sound = h.circle();
+            let level = |part: &[[f32; 2]]| part.iter().flatten().map(|v| v * v).sum::<f32>();
+            let levels: Vec<f32> = sound.chunks(RATE as usize / 200).map(level).collect();
+            let next = levels.iter().cycle().skip(1);
+            let rise = levels.iter().zip(next).map(|(a, b)| b / a);
+            let rise = 10.0 * rise.fold(0.0, f32::max).log10();
+            assert!(rise < 9.0, "{}: {rise} dB in 5 ms", h.id);
         }
     }
 
