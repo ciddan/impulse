@@ -68,6 +68,8 @@ pub enum Ask {
     SurroundHeadphones {
         guid: String,
     },
+    /// Send all of Windows' sound through Surround.
+    AllSound(bool),
     Listen(Listen),
     Head(String),
     Room(Option<String>),

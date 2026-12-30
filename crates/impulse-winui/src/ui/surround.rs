@@ -28,6 +28,7 @@ const COMPARE: [(Listen, &str); 3] = [
 pub enum Change {
     On(bool),
     Headphones(Option<usize>),
+    AllSound(bool),
     Listen(Option<usize>),
     Room(Option<usize>),
     Head(Option<usize>),
@@ -121,6 +122,11 @@ impl Main {
                     if replace(&mut settings.headphones, Some(guid.clone())) {
                         self.ask_alone(Ask::SurroundHeadphones { guid });
                     }
+                }
+            }
+            Change::AllSound(on) => {
+                if replace(&mut settings.all_sound, on) {
+                    self.ask_alone(Ask::AllSound(on));
                 }
             }
             Change::Listen(index) => {
@@ -245,6 +251,25 @@ impl Main {
                     .horizontal_alignment(HorizontalAlignment::Stretch)
                     .into(),
             );
+            const ALL_SOUND: &str = "Use for all sound";
+            rows.push(setting(
+                ALL_SOUND,
+                "Makes CABLE Input the output in Windows while Surround is on, so that games and \
+                 players use it by themselves. Everything is then heard about 0.14 seconds late, \
+                 which you may notice in games.",
+                switch(
+                    ALL_SOUND,
+                    settings.all_sound,
+                    context.callback(|on| Message::Surround(Change::AllSound(on))),
+                )
+                .is_enabled(self.busy.is_none()),
+            ));
+            if !settings.all_sound && !view.cable_is_default {
+                rows.push(dim(
+                    "Now only what plays on CABLE Input comes through Surround. Choose it in your \
+                     player, or for a program in Windows' volume mixer.",
+                ));
+            }
         }
         card(StackPanel::new().spacing(8.0).children(rows))
     }
@@ -390,13 +415,15 @@ fn surround_banner(view: &SurroundView, context: &ViewContext<Main>) -> Option<V
             why,
             [],
         )),
-        (Cable::Ready, _) if on && !view.cable_is_default => Some(banner(
-            InfoBarSeverity::Informational,
-            "Choose CABLE Input as the output in Windows",
-            "Click the speaker in the taskbar and choose CABLE Input. What plays there comes to \
-             your headphones through Impulse.",
-            [open("Open sound settings", SOUND)],
-        )),
+        (Cable::Ready, _) if on && view.settings.all_sound && !view.cable_is_default => {
+            Some(banner(
+                InfoBarSeverity::Informational,
+                "Windows plays on another output",
+                "To hear all sound through Surround, click the speaker in the taskbar and choose \
+                 CABLE Input, or turn Surround off and on again.",
+                [open("Open sound settings", SOUND)],
+            ))
+        }
         (Cable::Ready, _) if !on && view.cable_is_default => Some(banner(
             InfoBarSeverity::Warning,
             "Nothing can be heard now",

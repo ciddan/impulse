@@ -79,6 +79,7 @@ impl Worker {
             let _watch = DeviceWatch::new(changed)
                 .inspect_err(|e| eprintln!("can't hear about device changes: {e:#}"));
             work(&received, &hands);
+            hands.surround.quit();
         });
         Self {
             jobs,
@@ -373,6 +374,7 @@ fn quick(engine: &Engine, surround: &Surround, ask: Ask) -> Result<()> {
         Ask::TurnOnOtherEq => drop(engine.turn_on_other_eq()?),
         Ask::OpenDeviceSelector => eapo::open_device_selector()?,
         Ask::SurroundHeadphones { guid } => surround.set_headphones(guid)?,
+        Ask::AllSound(on) => surround.set_all_sound(on)?,
         Ask::Listen(listen) => surround.set_listen(listen),
         Ask::OwnRecording { file, as_room } => surround.use_own(&file, as_room)?,
         Ask::RoomAmount(amount) => surround.set_amount(amount)?,

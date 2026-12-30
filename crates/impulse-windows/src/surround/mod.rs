@@ -19,6 +19,7 @@ mod convolver;
 mod flow;
 mod limiter;
 pub mod live;
+mod output;
 mod recordings;
 mod stretch;
 

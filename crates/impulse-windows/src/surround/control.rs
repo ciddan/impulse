@@ -13,6 +13,7 @@ use impulse_core::surround::Amount;
 use serde::{Deserialize, Serialize};
 
 use super::live::{self, Live, Playing};
+use super::output::{self, Outputs, Situation, Switch};
 use super::{recordings, After, Listen, Processor, Sound};
 use crate::devices::{self, AudioDevice};
 use crate::managed_config::DeviceEq;
@@ -53,6 +54,11 @@ pub struct Settings {
     pub enabled: bool,
     /// The GUID of the headphones' device.
     pub headphones: Option<String>,
+    /// All sound comes through Impulse while Surround is on, and not only from
+    /// programs that play on the surround device by themselves.
+    pub all_sound: bool,
+    /// What Windows played on before Impulse changed it.
+    pub output_before: Option<Outputs>,
     pub space: Space,
     /// Not kept, so that comparing can't be left on by accident.
     #[serde(skip)]
@@ -156,6 +162,8 @@ pub struct Surround {
     data_dir: PathBuf,
     settings: Mutex<Settings>,
     running: Mutex<Option<Running>>,
+    /// Only used while `running` is locked. None once Impulse quits.
+    switch: Mutex<Option<Switch>>,
     /// What Equalizer APO does to each device, by GUID.
     eqs: Mutex<HashMap<String, DeviceEq>>,
     /// Why nothing plays, when it should.
@@ -192,6 +200,7 @@ impl Surround {
             settings: Mutex::new(Settings::load(&data_dir)),
             data_dir,
             running: Mutex::default(),
+            switch: Mutex::new(Some(Switch::default())),
             eqs: Mutex::default(),
             problem: Mutex::default(),
             changed: Arc::new(changed),
@@ -283,6 +292,10 @@ impl Surround {
         self.change(|settings| settings.headphones = Some(guid))
     }
 
+    pub fn set_all_sound(&self, on: bool) -> Result<()> {
+        self.change(|settings| settings.all_sound = on)
+    }
+
     pub fn set_listen(&self, listen: Listen) {
         self.settings().listen = listen;
         self.update();
@@ -302,26 +315,122 @@ impl Surround {
     /// Play as the settings and the devices are now.
     pub fn update(&self) {
         let mut running = self.running.lock().unwrap();
+        let mut switch = self.switch.lock().unwrap();
+        let Some(switch) = &mut *switch else { return };
         let settings = self.settings().clone();
+        let on = settings.enabled && settings.all_sound;
+        let was_running = running.is_some();
+        // Where the sound goes, if it goes on.
         let result = match settings.enabled {
             true => self.play(&mut running, &settings),
-            false => {
-                *running = None;
-                Ok(())
-            }
+            false => Ok(None),
         };
-        if result.is_err() {
+        let plays_on = result.as_ref().ok().cloned().flatten();
+        if on && plays_on.is_some() && !was_running {
+            // Let it begin, or the first moment would be lost.
+            thread::sleep(ON_ITS_WAY);
+        }
+        if let Err(e) = self.switch_output(switch, on, plays_on.as_deref(), &running) {
+            eprintln!("change Windows' output: {e:#}");
+        }
+        if plays_on.is_none() {
             *running = None;
         }
         *self.problem.lock().unwrap() = result.err().map(|e| format!("{e:#}"));
     }
 
-    fn play(&self, running: &mut Option<Running>, settings: &Settings) -> Result<()> {
+    /// Put Windows' output back and stop playing, for good.
+    pub fn quit(&self) {
+        let mut running = self.running.lock().unwrap();
+        if let Some(mut switch) = self.switch.lock().unwrap().take() {
+            if let Err(e) = self.switch_output(&mut switch, false, None, &running) {
+                eprintln!("put Windows' output back: {e:#}");
+            }
+        }
+        *running = None;
+    }
+
+    /// Change Windows' output if it's time to. `running` still plays, so that
+    /// there's no moment without sound.
+    fn switch_output(
+        &self,
+        switch: &mut Switch,
+        on: bool,
+        plays_on: Option<&str>,
+        running: &Option<Running>,
+    ) -> Result<()> {
+        let mut settings = self.settings().clone();
+        if !on && settings.output_before.is_none() {
+            // Most of the time. But the switch has to know that it's off.
+            *switch = Switch::default();
+            return Ok(());
+        }
+        let devices = devices::list_render_devices()?;
+        let cable = find_cable(&devices).map(|d| d.id.as_str());
+        let others = devices.iter().filter(|d| !is_cable(&d.name));
+        let others: Vec<_> = others.map(|d| d.id.as_str()).collect();
+        let now = Outputs::now();
+        let next = switch.next(
+            &mut settings.output_before,
+            &Situation {
+                on,
+                plays_on,
+                now: &now,
+                cable,
+                others: &others,
+            },
+        );
+        // Before it's changed, so that a crash can be repaired.
+        let save = |before| {
+            let mut now = self.settings();
+            if now.output_before != before {
+                now.output_before = before;
+                now.save(&self.data_dir)?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let (Some(next), Some(cable)) = (next, cable) else {
+            return save(settings.output_before);
+        };
+        if next.main() == cable {
+            save(settings.output_before)?;
+            let is_silent = |now: &Running| now.live.playing() == Playing::Nothing;
+            if running.as_ref().is_none_or(is_silent) {
+                if let Err(e) = output::full_volume(cable) {
+                    eprintln!("turn the surround device up: {e:#}");
+                }
+            }
+            return next.choose().inspect_err(|_| {
+                switch.failed();
+                // It may have been changed for only one of them.
+                if now.choose().is_ok() {
+                    let _ = save(None);
+                }
+            });
+        }
+        let headphones = devices
+            .iter()
+            .find(|d| Some(&d.guid) == settings.headphones.as_ref());
+        if headphones.is_some_and(|d| d.id == next.main()) {
+            // It's no reason to leave the user without sound.
+            if let Err(e) = output::carry_volume(cable, next.main()) {
+                eprintln!("carry the volume over: {e:#}");
+            }
+        }
+        next.choose()?;
+        save(settings.output_before)?;
+        if running.is_some() {
+            thread::sleep(ON_ITS_WAY);
+        }
+        Ok(())
+    }
+
+    /// Returns the ID of the device it plays on. None if it can't, and the window
+    /// says why.
+    fn play(&self, running: &mut Option<Running>, settings: &Settings) -> Result<Option<String>> {
         let devices = devices::list_render_devices()?;
         let Some(cable) = find_cable(&devices) else {
-            // The window says so.
-            *running = None;
-            return Ok(());
+            return Ok(None);
         };
         let headphones = devices
             .iter()
@@ -329,8 +438,7 @@ impl Surround {
             .find(|d| Some(&d.guid) == settings.headphones.as_ref())
             .context("The headphones' output isn't connected")?;
         if live::channel_count(&cable.id)? < 6 {
-            *running = None;
-            return Ok(());
+            return Ok(None);
         }
         let Space { head, room, .. } = &settings.space;
         let sound = settings.sound();
@@ -370,7 +478,7 @@ impl Surround {
                 new.follow(&self.eqs.lock().unwrap());
             }
         }
-        Ok(())
+        Ok(Some(headphones.id.clone()))
     }
 
     pub fn view(&self) -> Result<View> {
@@ -457,6 +565,6 @@ mod tests {
         .unwrap();
         let read = Settings::load(&dir);
         assert_eq!((read.space.amount, read.space.voices), (0.65, 0.3));
-        assert!(!read.enabled);
+        assert!(!read.enabled && !read.all_sound);
     }
 }

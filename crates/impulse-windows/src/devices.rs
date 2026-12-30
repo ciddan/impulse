@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::{
-    eMultimedia, eRender, IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
+    eMultimedia, eRender, ERole, IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
     DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{
@@ -67,6 +67,17 @@ pub fn guid_from_id(id: &str) -> String {
     match id.rfind('{') {
         Some(pos) => id[pos..].to_string(),
         None => id.to_string(),
+    }
+}
+
+/// The ID of the device that Windows plays on.
+pub fn default_output(role: ERole) -> Result<String> {
+    ensure_com();
+    unsafe {
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .context("create MMDeviceEnumerator")?;
+        device_id(&enumerator.GetDefaultAudioEndpoint(eRender, role)?)
     }
 }
 

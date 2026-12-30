@@ -333,7 +333,7 @@ impl Player {
     }
 }
 
-fn device(id: &str) -> Result<IMMDevice> {
+pub(super) fn device(id: &str) -> Result<IMMDevice> {
     unsafe {
         let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         Ok(all.GetDevice(&HSTRING::from(id))?)
@@ -629,7 +629,7 @@ impl IAudioEndpointVolumeCallback_Impl for VolumeChange_Impl {
 
 /// How loud a slider's place is, from 0 to 1. Windows makes half as far half as
 /// loud to the ear, which is close to this.
-fn gain(muted: bool, slider: f32) -> f32 {
+pub(super) fn gain(muted: bool, slider: f32) -> f32 {
     match muted {
         true => 0.0,
         false => slider.clamp(0.0, 1.0).powf(1.75),
