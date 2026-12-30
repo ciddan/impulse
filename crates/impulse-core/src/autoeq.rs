@@ -13,6 +13,9 @@ use crate::profiles::{CURVES_FILE, IR_FILES};
 const REPO: &str = "jaakkopasanen/AutoEq";
 const BRANCH: &str = "master";
 const INDEX_TTL_SECS: u64 = 7 * 24 * 3600;
+/// Raise this when the index is read differently, so that lists saved by an
+/// older Impulse are fetched again. Version 0 cut off names with brackets.
+const INDEX_VERSION: u32 = 1;
 const USER_AGENT: &str = "WinAutoConv/0.1 (+https://github.com)";
 
 /// Preferred measurement sources, best first. Everything else ranks after.
@@ -36,8 +39,28 @@ pub struct HeadphoneEntry {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct IndexCache {
+    #[serde(default)]
+    version: u32,
     pub fetched_at: u64,
     pub entries: Vec<HeadphoneEntry>,
+}
+
+impl IndexCache {
+    fn new(entries: Vec<HeadphoneEntry>, now: u64) -> Self {
+        Self {
+            version: INDEX_VERSION,
+            fetched_at: now,
+            entries,
+        }
+    }
+
+    fn read(file: &Path) -> Option<Self> {
+        serde_json::from_str(&fs::read_to_string(file).ok()?).ok()
+    }
+
+    fn is_fresh(&self, now: u64) -> bool {
+        self.version == INDEX_VERSION && now.saturating_sub(self.fetched_at) < INDEX_TTL_SECS
+    }
 }
 
 fn now_unix() -> u64 {
@@ -222,15 +245,10 @@ fn parse_tree(tree: &[TreeItem]) -> Vec<HeadphoneEntry> {
 /// Load the index from cache, refreshing from GitHub when stale or forced.
 pub async fn get_index(cache_dir: &Path, force: bool) -> Result<IndexCache> {
     let cache_file = cache_dir.join("autoeq_index.json");
-    if !force {
-        if let Ok(raw) = fs::read_to_string(&cache_file) {
-            if let Ok(cache) = serde_json::from_str::<IndexCache>(&raw) {
-                if now_unix().saturating_sub(cache.fetched_at) < INDEX_TTL_SECS {
-                    return Ok(cache);
-                }
-            }
-        }
-    }
+    let saved = match IndexCache::read(&cache_file) {
+        Some(cache) if !force && cache.is_fresh(now_unix()) => return Ok(cache),
+        other => other,
+    };
     let fetched = match fetch_index().await {
         Ok(entries) => Ok(entries),
         // INDEX.md unavailable? Tree API is better than nothing, though it
@@ -239,23 +257,13 @@ pub async fn get_index(cache_dir: &Path, force: bool) -> Result<IndexCache> {
     };
     match fetched {
         Ok(entries) => {
-            let cache = IndexCache {
-                fetched_at: now_unix(),
-                entries,
-            };
+            let cache = IndexCache::new(entries, now_unix());
             fs::create_dir_all(cache_dir).ok();
             fs::write(&cache_file, serde_json::to_string(&cache)?).ok();
             Ok(cache)
         }
-        Err(e) => {
-            // Offline fallback: serve stale cache if we have one.
-            if let Ok(raw) = fs::read_to_string(&cache_file) {
-                if let Ok(cache) = serde_json::from_str::<IndexCache>(&raw) {
-                    return Ok(cache);
-                }
-            }
-            Err(e)
-        }
+        // Offline fallback: serve stale cache if we have one.
+        Err(e) => saved.ok_or(e),
     }
 }
 
@@ -353,6 +361,24 @@ mod tests {
         );
         let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["A (b)", "Maxwell (Audeze preset)"]);
+    }
+
+    #[test]
+    fn saved_index_is_used_for_a_week() {
+        let file = crate::test_dir("index-cache").join("index.json");
+        assert!(IndexCache::read(&file).is_none());
+        let cache = IndexCache::new(Vec::new(), 1000);
+        fs::write(&file, serde_json::to_string(&cache).unwrap()).unwrap();
+        let back = IndexCache::read(&file).unwrap();
+        assert!(back.is_fresh(1000 + INDEX_TTL_SECS - 1));
+        assert!(!back.is_fresh(1000 + INDEX_TTL_SECS));
+    }
+
+    #[test]
+    fn index_saved_by_an_older_impulse_is_fetched_again_but_still_readable() {
+        let file = crate::test_dir("old-index-cache").join("index.json");
+        fs::write(&file, r#"{"fetched_at": 1000, "entries": []}"#).unwrap();
+        assert!(!IndexCache::read(&file).unwrap().is_fresh(1000));
     }
 
     #[test]
