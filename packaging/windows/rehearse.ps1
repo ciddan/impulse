@@ -47,7 +47,7 @@ function Get-Running([string] $Option) {
 function Get-Version { (Get-ItemProperty $uninstall).DisplayVersion }
 
 Add-Type @'
-using System; using System.Runtime.InteropServices;
+using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices; using System.Threading;
 public class Front {
     public struct Point { public int X, Y; }
     public struct Rect { public int Left, Top, Right, Bottom; }
@@ -63,8 +63,29 @@ public class Front {
         GetWindowThreadProcessId(WindowFromPoint(middle), out seen);
         return own == seen;
     }
+
+    // Which program was active and when, to see why a window isn't in front.
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    static readonly List<string> seenActive = new List<string>();
+    public static void Watch() {
+        var thread = new Thread(() => {
+            var last = "";
+            while (true) {
+                uint process; var name = "none";
+                GetWindowThreadProcessId(GetForegroundWindow(), out process);
+                try { if (process != 0) name = Process.GetProcessById((int) process).ProcessName + " " + process; } catch (Exception) { name = "ended " + process; }
+                if (name != last) lock (seenActive) seenActive.Add(DateTime.UtcNow.ToString("HH:mm:ss.fff") + " " + name);
+                last = name;
+                Thread.Sleep(20);
+            }
+        });
+        thread.IsBackground = true;
+        thread.Start();
+    }
+    public static string[] Active() { lock (seenActive) return seenActive.ToArray(); }
 }
 '@
+[Front]::Watch()
 $automation = [System.Windows.Automation.AutomationElement]
 function Find-Button([string] $Name) {
     $named = New-Object System.Windows.Automation.PropertyCondition $automation::NameProperty, $Name
@@ -135,6 +156,7 @@ function Test-Native([string] $Version) {
     Check 'the window shows the settings' ($null -ne $switch)
     $front = Wait-For { [Front]::Is((Get-Process -Id $window.ProcessId).MainWindowHandle) } 10
     Check 'and is in front of the others' ([bool] $front)
+    Write-Host "          active lately: $(([Front]::Active() | Select-Object -Last 8) -join ', ')"
     Save-Picture "native $Version"
     Test-Settings
     $missing = Get-Content "$program\files.txt" | Where-Object { -not (Test-Path "$program\$_") }

@@ -1,6 +1,7 @@
 //! What the window needs from Windows itself.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use windows::core::{w, HSTRING, PCWSTR};
@@ -149,15 +150,42 @@ pub fn bring_to_front(window: isize) {
         }
         let _ = SetForegroundWindow(window);
         if GetForegroundWindow() != window {
-            // Windows doesn't let a program take the keyboard from another one
-            // without a click, as after an update. But it may be seen: this
-            // puts the window above the others once, not for good.
-            let how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-            for place in [HWND_TOPMOST, HWND_NOTOPMOST] {
-                let _ = SetWindowPos(window, Some(place), 0, 0, 0, 0, how);
-            }
+            put_above(window);
         }
     }
+}
+
+/// Windows doesn't let a program take the keyboard from another one without a
+/// click, as after an update. But it may be seen: this puts the window above
+/// the others once, not for good.
+fn put_above(window: HWND) {
+    let how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    for place in [HWND_TOPMOST, HWND_NOTOPMOST] {
+        let _ = unsafe { SetWindowPos(window, Some(place), 0, 0, 0, 0, how) };
+    }
+}
+
+/// Bring a window that just opened to the front, and see to it that it gets
+/// there. After an update the installer's window closes about now, and then
+/// Windows activates the window the user had before it, above this one.
+pub fn open_in_front(window: isize) {
+    bring_to_front(window);
+    std::thread::spawn(move || {
+        let window = HWND(window as _);
+        let state = || unsafe { (GetForegroundWindow(), IsWindowVisible(window).as_bool()) };
+        let mut before = state();
+        let end = Instant::now() + Duration::from_secs(3);
+        // Once it is the active window, what comes in front of it is the
+        // user's choice.
+        while before.0 != window && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+            let now = state();
+            if now != before && now.0 != window {
+                put_above(window);
+            }
+            before = now;
+        }
+    });
 }
 
 /// Open a web page in the user's browser.

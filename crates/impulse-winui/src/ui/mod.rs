@@ -394,7 +394,7 @@ impl Component for Main {
             Message::News(news) => {
                 self.hear(news);
                 if self.window != 0 && !std::mem::replace(&mut self.is_seen, true) {
-                    system::bring_to_front(self.window);
+                    system::open_in_front(self.window);
                 }
             }
             Message::Window(window) => self.window = window,
