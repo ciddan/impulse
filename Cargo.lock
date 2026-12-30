@@ -1973,6 +1973,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "impulse-native-trial"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "impulse-core",
+ "impulse-windows",
+ "serde",
+ "serde_json",
+ "windows 0.101.0",
+ "windows-canvas",
+ "windows-reactor",
+ "windows-reactor-setup",
+ "windows-text",
+ "winreg",
+]
+
+[[package]]
 name = "impulse-windows"
 version = "1.2.0"
 dependencies = [
