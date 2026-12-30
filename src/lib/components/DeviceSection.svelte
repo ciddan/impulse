@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { openConfigurator } from "$lib/api";
-	import { app, convolutionActive } from "$lib/state.svelte";
+	import { app } from "$lib/state.svelte";
 	import DeviceSelect from "./DeviceSelect.svelte";
 
 	const status = $derived(app.status!);
@@ -30,9 +30,6 @@
 			<span class="profile">
 				<span class="profile-name">{device.assignment.name}</span>
 				<span class="dim">{device.assignment.source}</span>
-				{#if !convolutionActive(device)}
-					<span class="chip bad">EQ bypassed — device not at 44.1/48 kHz</span>
-				{/if}
 			</span>
 		{:else}
 			<span class="dim">no EQ profile</span>

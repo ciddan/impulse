@@ -5,6 +5,7 @@ pub mod config_txt;
 pub mod devices;
 pub mod eapo;
 pub mod engine;
+pub mod irs;
 pub mod managed_config;
 
 pub use engine::Engine;

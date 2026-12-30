@@ -12,7 +12,7 @@ use impulse_core::curves::{self, CurveData};
 use impulse_core::profiles::{self, CURVES_FILE, CUSTOM_SOURCE};
 use impulse_core::state::{self, AppState, AssignedProfile};
 
-use crate::{devices, eapo, managed_config};
+use crate::{devices, eapo, irs, managed_config};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DeviceView {
@@ -190,13 +190,10 @@ impl Engine {
         file: &Path,
     ) -> Result<Status> {
         let config_dir = config_dir()?;
-        let device_rate = device_rate(&device_guid)?.context("Output device not found")?;
-
         let ir_rate = hound::WavReader::open(file)
             .map_err(|e| anyhow::anyhow!("Could not read WAV: {}", e))?
             .spec()
             .sample_rate;
-        check_rates(ir_rate, device_rate, &device_name)?;
 
         let stem = file
             .file_stem()
@@ -205,7 +202,7 @@ impl Engine {
             .to_string();
         let bytes = fs::read(file)?;
         let key = profiles::sanitize_key(CUSTOM_SOURCE, &stem);
-        let ir_name = format!("minphase_{}.wav", ir_rate);
+        let ir_name = irs::original_name(ir_rate);
         eapo::install_profile_files(&config_dir, &key, &[(ir_name, bytes)])?;
         eapo::ensure_include(&config_dir)?;
 
@@ -286,17 +283,20 @@ impl Engine {
         let csv_eq = std::mem::take(&mut data.eq);
         data.eq_source = "none".into();
         let rate = device_rate(device_guid).ok().flatten();
-        let ir = rate.and_then(|r| profiles::ir_file(r).map(|name| (profile_dir.join(name), r)));
-        if let Some((file, rate)) = ir.filter(|(file, _)| file.is_file()) {
-            let measured =
-                tokio::task::spawn_blocking(move || curves::compute_ir_response(&file, rate))
-                    .await?;
+        if let Some(rate) = rate {
+            let measured = tokio::task::spawn_blocking(move || {
+                irs::for_rate(&profile_dir, rate)?
+                    .map(|name| curves::compute_ir_response(&profile_dir.join(name), rate))
+                    .transpose()
+            })
+            .await?;
             match measured {
-                Ok((points, peak)) => data.set_measured_eq(&csv_eq, points, peak),
-                Err(e) => eprintln!("IR analysis failed: {}", e),
+                Ok(Some((points, peak))) => data.set_measured_eq(&csv_eq, points, peak),
+                Ok(None) => {}
+                Err(e) => eprintln!("IR analysis failed: {e:#}"),
             }
         }
-        // eq may legitimately be empty (no IR at this device's mix rate); the
+        // eq may legitimately be empty (the IRs are missing); the
         // chart still shows the measurement curves from the CSV.
         if data.eq.is_empty() && data.raw.is_empty() {
             bail!("No curve data found for this profile");
@@ -362,7 +362,7 @@ impl Engine {
         }
         for profile in assignments {
             let key = profiles::sanitize_key(&profile.source, &profile.name);
-            if profiles::has_ir(&eapo::profiles_dir(&config_dir).join(&key)) {
+            if irs::has_any(&eapo::profiles_dir(&config_dir).join(&key)) {
                 continue;
             }
             if profile.source == CUSTOM_SOURCE {
@@ -388,27 +388,6 @@ impl Engine {
         }
         let _ = self.regenerate();
     }
-}
-
-/// Equalizer APO's convolver needs an impulse response at the device's rate.
-fn check_rates(ir_rate: u32, device_rate: u32, device_name: &str) -> Result<()> {
-    if ir_rate != 44100 && ir_rate != 48000 {
-        bail!(
-            "This IR is {} Hz — Equalizer APO's convolver needs 44100 or 48000 Hz",
-            ir_rate
-        );
-    }
-    if ir_rate != device_rate {
-        bail!(
-            "This IR is {} Hz but \"{}\" mixes at {} Hz. Set the device to {} Hz in Windows \
-             sound settings, or use an IR at the device's rate.",
-            ir_rate,
-            device_name,
-            device_rate,
-            ir_rate
-        );
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -438,15 +417,6 @@ mod tests {
         let dir = test_dir("engine-open");
         assert!(Engine::open(dir.clone()).master_enabled());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn an_impulse_response_must_fit_the_device() {
-        assert!(check_rates(44100, 44100, "DAC").is_ok());
-        assert!(check_rates(48000, 48000, "DAC").is_ok());
-        let error = |ir, device| check_rates(ir, device, "DAC").unwrap_err().to_string();
-        assert!(error(96000, 96000).contains("needs 44100 or 48000 Hz"));
-        assert!(error(44100, 48000).contains("\"DAC\" mixes at 48000 Hz"));
     }
 
     /// The page and the engine have to agree on these names.

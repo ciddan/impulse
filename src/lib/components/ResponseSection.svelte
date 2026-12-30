@@ -1,6 +1,6 @@
 <script lang="ts">
 	import Curve from "$lib/Curve.svelte";
-	import { app, convolutionActive } from "$lib/state.svelte";
+	import { app } from "$lib/state.svelte";
 	import Switch from "./Switch.svelte";
 	import SliderRow from "./SliderRow.svelte";
 
@@ -92,12 +92,10 @@
 				Correction measured from the active convolver IR ({curve.ir_preamp_db.toFixed(1)} dB
 				built-in gain, shown level-aligned).
 			</div>
-		{:else if !convolutionActive(device)}
+		{:else}
 			<div class="hint">
-				No convolver is active: AutoEq impulse responses exist for 44.1 and 48 kHz, and “{
-					device.name
-				}” is mixing at {(device.sample_rate / 1000).toFixed(1)} kHz. Set the device to 44.1 or 48
-				kHz in Windows sound settings to enable EQ.
+				No EQ is active: this profile's impulse response is missing or can't be read. Apply the
+				profile again to restore it.
 			</div>
 		{/if}
 	{/if}

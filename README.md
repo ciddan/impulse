@@ -22,8 +22,8 @@ response with `Convolution:`, plus an optional post-convolver bass shelf and a p
 assembled from the headroom setting and automatic shelf compensation.
 
 Impulse is convolution-only. Equalizer APO requires the impulse response to match the
-device's mix rate exactly, and AutoEq publishes 44.1 and 48 kHz IRs — at any other rate the
-device is left unprocessed and the app tells you why.
+device's mix rate exactly, and AutoEq publishes 44.1 and 48 kHz IRs — for any other rate, such
+as 96 or 192 kHz, Impulse converts one of those.
 
 Headphone data comes from the AutoEq results database (~6,000 models across oratory1990,
 crinacle, Rtings and more), indexed via `results/INDEX.md` in one request and cached locally
@@ -37,8 +37,8 @@ for a week.
 - Response chart with raw / target / corrected curves — the correction is **measured from the
   actual convolver IR on disk**, not the published curve; smoothed and per-series toggles
 - Bass shelf (post-convolver) with automatic pre-gain compensation so boosts can never clip
-- Custom convolver WAVs — bring your own impulse response (44.1/48 kHz, matched to the
-  device's mix rate); it gets the same measured-response chart, bass shelf, and gain handling
+- Custom convolver WAVs — bring your own impulse response, at any sample rate; it gets the
+  same measured-response chart, bass shelf, and gain handling
 - Native Windows 11 look: Mica backdrop (solid fallback pre-Win11 or with transparency
   effects disabled), Fluent controls, system accent color, light/dark theme
 - Master EQ on/off from the window or the system tray; close-to-tray; start-with-Windows
@@ -80,6 +80,7 @@ Stack: Tauri v2 (Rust) + SvelteKit (Svelte 5, static adapter, SPA mode) + TypeSc
 | Persisted state (`%APPDATA%`) | `crates/impulse-core/src/state.rs` |
 | IR analysis & response curves | `crates/impulse-core/src/curves.rs` |
 | Settings, and everything the Windows app can do | `crates/impulse-windows/src/engine.rs` |
+| Impulse responses for other sample rates | `crates/impulse-windows/src/irs.rs` |
 | Window, tray, updater | `src-tauri/src/lib.rs` |
 | Linux app | `crates/impulse-linux` |
 | UI | `src/routes/+page.svelte`, `src/lib/Curve.svelte`, `src/lib/api.ts` |

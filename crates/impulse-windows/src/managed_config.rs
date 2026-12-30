@@ -6,6 +6,7 @@ use impulse_core::profiles;
 use impulse_core::state::{AppState, AssignedProfile};
 
 use crate::devices::AudioDevice;
+use crate::irs;
 
 /// One device's rendered section of the managed config.
 #[derive(Debug, Clone, PartialEq)]
@@ -18,7 +19,8 @@ pub struct DeviceSection {
     pub lines: Vec<String>,
 }
 
-/// The sections for every device that can be processed right now.
+/// The sections for every device that can be processed right now. Makes the
+/// impulse responses that these need, if they aren't there yet.
 /// `profiles_dir` is where the profiles' files are.
 pub fn sections(
     state: &AppState,
@@ -29,20 +31,18 @@ pub fn sections(
         .assignments
         .iter()
         .filter_map(|(guid, profile)| {
-            // Convolution or nothing: without an IR matching the device's mix
-            // rate, the device gets no processing (the UI explains why).
+            // Convolution or nothing: without an impulse response the device
+            // gets no processing (the UI says so).
             let live = devices.iter().find(|d| d.guid.eq_ignore_ascii_case(guid))?;
-            let ir_file = profiles::ir_file(live.sample_rate)?;
             let key = profiles::sanitize_key(&profile.source, &profile.name);
-            profiles_dir
-                .join(&key)
-                .join(ir_file)
-                .is_file()
-                .then(|| DeviceSection {
-                    device_pattern: device_pattern(guid),
-                    comment: format!("{} -> {} ({})", live.name, profile.name, profile.source),
-                    lines: lines(state, profile, &key, ir_file),
-                })
+            let ir_file = irs::for_rate(&profiles_dir.join(&key), live.sample_rate)
+                .inspect_err(|e| eprintln!("no EQ on {}: {e:#}", live.name))
+                .ok()??;
+            Some(DeviceSection {
+                device_pattern: device_pattern(guid),
+                comment: format!("{} -> {} ({})", live.name, profile.name, profile.source),
+                lines: lines(state, profile, &key, &ir_file),
+            })
         })
         .collect()
 }
@@ -201,14 +201,46 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_processed_without_a_matching_impulse_response() {
+    fn nothing_is_processed_without_an_impulse_response() {
+        // Not a real WAV file, so nothing can be made from it.
         let profiles = profiles_with("no-match", &[(EDITION_XS, "minphase_48000.wav")]);
         let st = edition_xs();
         let at = |rate| sections(&st, &[device(GUID, "DAC", rate)], &profiles).len();
         assert_eq!(at(48000), 1);
-        assert_eq!(at(44100), 0, "that file is missing");
-        assert_eq!(at(96000), 0, "there is none for this rate");
+        assert_eq!(at(96000), 0, "it can't be made");
         assert_eq!(sections(&st, &[], &profiles), [], "the device is gone");
+        let empty = profiles_with("no-files", &[]);
+        assert_eq!(
+            sections(&st, &[device(GUID, "DAC", 48000)], &empty),
+            [],
+            "the files are gone"
+        );
+    }
+
+    #[test]
+    fn any_other_rate_gets_a_converted_impulse_response() {
+        let profiles = profiles_with("converted", &[(EDITION_XS, "curves.csv")]);
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let file = profiles.join(EDITION_XS).join("minphase_48000.wav");
+        let mut wav = hound::WavWriter::create(file, spec).unwrap();
+        wav.write_sample(16384i16).unwrap();
+        wav.finalize().unwrap();
+
+        let mut st = edition_xs();
+        st.set_bass_shelf(GUID, 6.0, 150.0);
+        assert_eq!(
+            sections(&st, &[device(GUID, "DAC", 96000)], &profiles)[0].lines,
+            [
+                "Preamp: -9.0 dB",
+                "Convolution: profiles\\oratory1990__HIFIMAN Edition XS\\converted_96000.wav",
+                "Filter 1: ON LS Fc 150 Hz Gain 6.0 dB",
+            ]
+        );
     }
 
     #[test]

@@ -21,15 +21,9 @@ import {
 	searchGroups,
 	type AppStatus,
 	type CurveData,
-	type DeviceView,
 	type GroupedHeadphone,
 	type HeadphoneEntry,
 } from "$lib/api";
-
-/** Convolution only runs when an IR matches the device's mix rate. */
-export function convolutionActive(d: DeviceView): boolean {
-	return !!d.assignment?.has_ir && (d.sample_rate === 44100 || d.sample_rate === 48000);
-}
 
 const SLIDER_DEBOUNCE_MS = 250;
 

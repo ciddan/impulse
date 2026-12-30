@@ -12,6 +12,7 @@ use winreg::enums::HKEY_LOCAL_MACHINE;
 use winreg::RegKey;
 
 use crate::config_txt::{ConfigTxt, OtherEq};
+use crate::irs;
 use crate::managed_config::{self, DeviceSection};
 
 const MANAGED_DIR: &str = "Impulse";
@@ -204,7 +205,9 @@ pub fn install_profile_files(
     profile_key: &str,
     files: &[(String, Vec<u8>)],
 ) -> Result<PathBuf> {
-    profiles::install(&profiles_dir(config_dir), profile_key, files)
+    let dir = profiles::install(&profiles_dir(config_dir), profile_key, files)?;
+    irs::forget_converted(&dir)?;
+    Ok(dir)
 }
 
 /// Start Equalizer APO's own window for choosing its devices.
