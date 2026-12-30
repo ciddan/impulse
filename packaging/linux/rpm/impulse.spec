@@ -2,6 +2,8 @@
 #
 #     rpmbuild -bb --define "repo $PWD" packaging/linux/rpm/impulse.spec
 %global debug_package %{nil}
+# Or the name of the computer that built it would be in the package.
+%global _buildhost localhost
 
 Name:           impulse
 Version:        1.0.0

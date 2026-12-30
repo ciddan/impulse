@@ -1,6 +1,6 @@
 # Packages for Linux
 
-Both build the checkout they are in, and need [Rust](https://rustup.rs).
+All of them build the checkout they are in, and need [Rust](https://rustup.rs).
 
 For Arch and its relatives:
 
@@ -16,7 +16,15 @@ For Fedora 44 or later, and others with rpm, GTK 4.22 and libadwaita 1.9:
 rpmbuild -bb --define "repo $PWD" packaging/linux/rpm/impulse.spec
 ```
 
-`install.sh` puts the files in place for both. The desktop file and the icon are named
+For Debian 14, Ubuntu 26.04 or later, and their relatives. This builds on any system, and
+the result is in `target/deb`:
+
+```sh
+packaging/linux/deb/build.sh
+sudo apt install ./target/deb/impulse_*.deb
+```
+
+`install.sh` puts the files in place for all of them. The desktop file and the icon are named
 after the app's ID, `com.ciddan.impulse`, which is how GNOME and KDE find the icon for
 the window.
 

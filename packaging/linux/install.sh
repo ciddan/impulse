@@ -1,5 +1,5 @@
 #!/bin/sh
-# Puts a built Impulse where a package wants it. Used by both packages.
+# Puts a built Impulse where a package wants it. Used by all packages.
 #
 #     install.sh ROOT [BINARY]
 set -eu
@@ -11,6 +11,7 @@ app=com.ciddan.impulse
 share=$root/usr/share
 
 install -Dm755 "$binary" "$root/usr/bin/impulse"
+strip "$root/usr/bin/impulse"
 install -Dm644 "$here/$app.desktop" "$share/applications/$app.desktop"
 # Without the byte order mark, which not every icon loader understands.
 install -d "$share/icons/hicolor/scalable/apps"
