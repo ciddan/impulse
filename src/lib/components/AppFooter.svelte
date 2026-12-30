@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getVersion } from "@tauri-apps/api/app";
 	import { openUrl } from "@tauri-apps/plugin-opener";
 	import { app } from "$lib/state.svelte";
 
@@ -21,5 +22,9 @@
 		<button class="link" onclick={() => openUrl("https://github.com/jaakkopasanen/AutoEq")}>
 			AutoEq
 		</button>
+		{#await getVersion() then version}
+			<span class="dot">·</span>
+			<span class="dim">v{version}</span>
+		{/await}
 	</div>
 </footer>
