@@ -322,8 +322,11 @@ impl Tape {
         for _ in 0..5 {
             self.mark();
             // Also a bit before the second itself: a room makes a skip last longer.
-            let played = self.played_lately(rate() as usize * 14 / 10);
-            if loudest(&played) == 0.0 {
+            let wanted = rate() as usize * 14 / 10;
+            let played = self.played_lately(wanted);
+            if played.len() < wanted {
+                println!("Too little was recorded. Measuring that second again.");
+            } else if loudest(&played) == 0.0 {
                 // PipeWire gives a player new ports when it has to play to
                 // something with other channels.
                 println!("Lost the player. Following it again.");
@@ -338,30 +341,37 @@ impl Tape {
         panic!("the sound skipped every time: this computer is too busy");
     }
 
-    /// Where the samples start in the file.
-    fn header(&self) -> u64 {
+    /// Where the samples start in the file, once it has any.
+    fn header(&self) -> Option<u64> {
         let mut start = Vec::new();
         let file = fs::File::open(&self.file).unwrap();
         file.take(4096).read_to_end(&mut start).unwrap();
         let mut at = 12;
-        while &start[at..at + 4] != b"data" {
-            let size = start[at + 4..at + 8].try_into().unwrap();
+        while start.get(at..at + 4)? != b"data" {
+            let size = start.get(at + 4..at + 8)?.try_into().unwrap();
             at += 8 + u32::from_le_bytes(size) as usize;
         }
-        at as u64 + 8
+        Some(at as u64 + 8)
     }
 
     /// How many frames are in the file so far.
     fn recorded(&self) -> usize {
         let bytes = fs::metadata(&self.file).unwrap().len();
-        ((bytes - self.header()) / FRAME_BYTES) as usize
+        let sound = self.header().map_or(0, |h| bytes.saturating_sub(h));
+        (sound / FRAME_BYTES) as usize
     }
 
-    /// The end of what came straight from the player, up to the last mark.
+    /// The end of what came straight from the player, up to the last mark. It is
+    /// shorter when less was recorded.
     fn played_lately(&self, frames: usize) -> Vec<f64> {
-        let from = self.marks.last().unwrap().frame - frames;
+        let Some(header) = self.header() else {
+            return Vec::new();
+        };
+        let end = self.marks.last().unwrap().frame;
+        let frames = frames.min(end);
+        let from = end - frames;
         let mut file = fs::File::open(&self.file).unwrap();
-        let start = self.header() + from as u64 * FRAME_BYTES;
+        let start = header + from as u64 * FRAME_BYTES;
         file.seek(SeekFrom::Start(start)).unwrap();
         let mut bytes = vec![0; frames * FRAME_BYTES as usize];
         file.read_exact(&mut bytes).unwrap();
@@ -398,9 +408,23 @@ impl Tape {
     }
 }
 
+/// Connect two ports, which a busy computer may take a while to make.
 fn link(from: &str, to: &str) {
-    let ok = Command::new("pw-link").args([from, to]).status().unwrap();
-    assert!(ok.success(), "couldn't record {from}");
+    let run = |args: &[&str]| Command::new("pw-link").args(args).output().unwrap();
+    let started = Instant::now();
+    loop {
+        let tried = run(&[from, to]);
+        if tried.status.success() {
+            return;
+        }
+        if started.elapsed() > Duration::from_secs(10) {
+            let error = String::from_utf8_lossy(&tried.stderr).into_owned();
+            let ports = run(&["-o", "-i"]).stdout;
+            let ports = String::from_utf8_lossy(&ports).into_owned();
+            panic!("couldn't connect {from} to {to}: {error}There is:\n{ports}");
+        }
+        sleep(Duration::from_millis(50));
+    }
 }
 
 fn loudest(x: &[f64]) -> f64 {
