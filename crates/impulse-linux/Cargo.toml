@@ -4,6 +4,7 @@ version = "1.0.0"
 description = "Impulse for Linux: headphone EQ on PipeWire"
 authors = ["ciddan"]
 edition = "2021"
+license = "MIT"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 impulse-core = { path = "../impulse-core" }

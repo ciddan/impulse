@@ -4,6 +4,7 @@ version = "1.0.0"
 description = "Impulse — Wavelet-style AutoEq frontend for Windows system audio"
 authors = ["ciddan"]
 edition = "2021"
+license = "MIT"
 
 [lib]
 name = "impulse_lib"

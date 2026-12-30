@@ -4,6 +4,7 @@ version = "1.0.0"
 description = "Platform-independent parts of Impulse: AutoEq, profiles, curves and gain"
 authors = ["ciddan"]
 edition = "2021"
+license = "MIT"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

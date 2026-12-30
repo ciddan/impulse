@@ -1,6 +1,6 @@
 # Packages for Linux
 
-All of them build the checkout they are in, and need [Rust](https://rustup.rs).
+All of them build the checkout they are in, and need [Rust](https://rustup.rs) and Python.
 
 For Arch and its relatives:
 
@@ -24,7 +24,8 @@ packaging/linux/deb/build.sh
 sudo apt install ./target/deb/impulse_*.deb
 ```
 
-`install.sh` puts the files in place for all of them. The desktop file and the icon are named
+`build.sh` and `install.sh` build and put the files in place for all of them. `ci.sh` is what
+the CI runs: it tests Impulse and builds, installs and starts the package in a fresh system. The desktop file and the icon are named
 after the app's ID, `com.ciddan.impulse`, which is how GNOME and KDE find the icon for
 the window.
 

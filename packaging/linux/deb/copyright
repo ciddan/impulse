@@ -3,8 +3,9 @@ Upstream-Name: Impulse
 Source: https://github.com/ciddan/impulse
 
 Files: *
-Copyright: ciddan
+Copyright: 2026 Mikael Selander
 License: MIT
+Comment: The licenses of the libraries in the program are in CREDITS in this folder.
 
 Files: crates/impulse-core/heads/*.wav
 Copyright: TU Berlin, Huawei Technologies Munich and Sennheiser electronic

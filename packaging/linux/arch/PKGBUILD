@@ -1,24 +1,20 @@
 # Builds the checkout this file is in: run `makepkg` in this folder.
+_repo=$startdir/../../..
 pkgname=impulse
-pkgver=1.0.0
+pkgver=$(sed -n 's/^version = "\(.*\)"/\1/p' "$_repo/crates/impulse-linux/Cargo.toml")
 pkgrel=1
 pkgdesc="EQ for your headphones, and surround for films"
 arch=(x86_64)
 url="https://github.com/ciddan/impulse"
 license=(MIT CC-BY-4.0)
-depends=(cairo gcc-libs glib2 glibc gtk4 libadwaita pango pipewire pipewire-audio systemd wireplumber)
-makedepends=(cargo)
-# The package is for other computers too, so nothing may be built for only this
-# one's processor, as some systems set in makepkg.conf.
+depends=(cairo gcc-libs glib2 glibc gtk4 hicolor-icon-theme libadwaita pango pipewire pipewire-audio systemd wireplumber)
+makedepends=(cargo python)
 options=(!debug !lto !buildflags)
-_repo=$startdir/../../..
 
 build() {
-	unset RUSTFLAGS
-	cd "$_repo"
-	cargo build --release --locked -p impulse-linux
+	"$_repo/packaging/linux/build.sh"
 }
 
 package() {
-	"$_repo/packaging/linux/install.sh" "$pkgdir" "$_repo/target/release/impulse-linux"
+	"$_repo/packaging/linux/install.sh" "$pkgdir"
 }

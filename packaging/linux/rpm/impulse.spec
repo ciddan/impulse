@@ -6,7 +6,7 @@
 %global _buildhost localhost
 
 Name:           impulse
-Version:        1.0.0
+Version:        %(sed -n 's/^version = "\(.*\)"/\1/p' %{repo}/crates/impulse-linux/Cargo.toml)
 Release:        1%{?dist}
 Summary:        EQ for your headphones, and surround for films
 License:        MIT AND CC-BY-4.0
@@ -15,6 +15,7 @@ ExclusiveArch:  x86_64
 
 BuildRequires:  cargo
 BuildRequires:  gcc
+BuildRequires:  python3
 BuildRequires:  pkgconfig(gtk4) >= 4.22
 BuildRequires:  pkgconfig(libadwaita-1) >= 1.9
 Requires:       gtk4 >= 4.22
@@ -33,18 +34,18 @@ plays films with 5.1 or 7.1 sound all around you. It works with PipeWire, for
 everything you listen to.
 
 %build
-cd %{repo}
-unset RUSTFLAGS CFLAGS CXXFLAGS LDFLAGS
-cargo build --release --locked -p impulse-linux
+%{repo}/packaging/linux/build.sh
 
 %install
-%{repo}/packaging/linux/install.sh %{buildroot} %{repo}/target/release/impulse-linux
+%{repo}/packaging/linux/install.sh %{buildroot} %{_defaultlicensedir}/%{name}
 
 %files
+%license %{_defaultlicensedir}/%{name}/LICENSE
+%license %{_defaultlicensedir}/%{name}/CREDITS
+%license %{_defaultlicensedir}/%{name}/heads.md
 %{_bindir}/impulse
 %{_datadir}/applications/com.ciddan.impulse.desktop
 %{_datadir}/icons/hicolor/*/apps/com.ciddan.impulse.*
-%{_datadir}/doc/impulse/
 %dir %{_datadir}/wireplumber
 %dir %{_datadir}/wireplumber/scripts
 %dir %{_datadir}/wireplumber/wireplumber.conf.d

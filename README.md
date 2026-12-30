@@ -74,19 +74,28 @@ Stack: Tauri v2 (Rust) + SvelteKit (Svelte 5, static adapter, SPA mode) + TypeSc
 | Commands, tray, updater, IR analysis | `src-tauri/src/lib.rs` |
 | UI | `src/routes/+page.svelte`, `src/lib/Curve.svelte`, `src/lib/api.ts` |
 | Installer hook (Equalizer APO bootstrap) | `src-tauri/windows/hooks.nsh` |
-| Release workflow (tag → signed installer + `latest.json`) | `.github/workflows/release.yml` |
+| Release workflow (tag → signed installer + `latest.json`, Linux packages) | `.github/workflows/release.yml` |
+| Tests and builds for every push | `.github/workflows/ci.yml` |
+| Linux packages | `packaging/linux` |
 
 ### Releasing
 
 1. Add the repo secret `TAURI_SIGNING_PRIVATE_KEY` (contents of the private key generated with
    `pnpm tauri signer generate`; the public key lives in `tauri.conf.json`).
-2. Bump the version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, and
-   `package.json` (keep them aligned), commit, and push a `v*` tag.
+2. Bump the version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`,
+   `crates/impulse-linux/Cargo.toml` and `package.json` (keep them aligned), commit, and push
+   a `v*` tag.
 3. The workflow builds the NSIS installer, signs the updater artifact, and publishes a GitHub
-   Release with `latest.json`. Running apps pick the update up on next launch.
+   Release with `latest.json`. Running apps pick the update up on next launch. The Linux
+   packages are added to the same release (see `packaging/linux`); they don't update themselves.
 
 ## Roadmap
 
 - Standalone convolution engine (virtual audio device + WASAPI) to drop the Equalizer APO
   dependency entirely
 - Correction strength slider (requires generating minimum-phase FIRs locally)
+
+## License
+
+[MIT](LICENSE). The measured heads in `crates/impulse-core/heads` have
+[their own](crates/impulse-core/heads/README.md) (CC BY 4.0).

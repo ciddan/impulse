@@ -1,5 +1,5 @@
 Package: impulse
-Version: 1.0.0-1
+Version: @VERSION@
 Section: sound
 Priority: optional
 Architecture: amd64
