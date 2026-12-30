@@ -54,6 +54,21 @@ public class Front {
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string kind, string title);
+    [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr window, int what);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint what, uint x, uint y, uint data, UIntPtr extra);
+
+    // Not the process's MainWindowHandle: that can be a helper window of WinUI.
+    public static IntPtr Find() { return FindWindowW("WinUIDesktopWin32WindowClass", "Impulse"); }
+    // Whether it stays above windows that the user goes to.
+    public static bool IsKept(IntPtr window) { return (GetWindowLongW(window, -20) & 8) != 0; }
+    public static void Click(int x, int y) {
+        SetCursorPos(x, y);
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+        Thread.Sleep(100);
+        mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    }
     // Whether nothing covers the middle of the window.
     public static bool Is(IntPtr window) {
         Rect r; uint own, seen;
@@ -154,10 +169,15 @@ function Test-Native([string] $Version) {
     Check "it is $Version" ((Get-Version) -eq $Version)
     $switch = Wait-For { Find-Button 'Equalization' } 30
     Check 'the window shows the settings' ($null -ne $switch)
-    $front = Wait-For { [Front]::Is((Get-Process -Id $window.ProcessId).MainWindowHandle) } 10
+    $front = Wait-For { [Front]::Is([Front]::Find()) } 10
     Check 'and is in front of the others' ([bool] $front)
     Write-Host "          active lately: $(([Front]::Active() | Select-Object -Last 8) -join ', ')"
     Save-Picture "native $Version"
+    # An empty part of the desktop, at the lower right.
+    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    [Front]::Click(($screen.Right - 20), ($screen.Bottom - 20))
+    $free = Wait-For { -not [Front]::IsKept([Front]::Find()) } 5
+    Check 'but not for good' ([bool] $free)
     Test-Settings
     $missing = Get-Content "$program\files.txt" | Where-Object { -not (Test-Path "$program\$_") }
     Check 'every file is there' ($null -eq $missing)

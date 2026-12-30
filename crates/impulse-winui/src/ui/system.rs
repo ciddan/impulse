@@ -20,6 +20,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FileOpenDialog, IFileOpenDialog, ShellExecuteW, SIGDN_FILESYSPATH,
@@ -150,42 +151,67 @@ pub fn bring_to_front(window: isize) {
         }
         let _ = SetForegroundWindow(window);
         if GetForegroundWindow() != window {
-            put_above(window);
+            keep_above(window);
         }
     }
 }
 
 /// Windows doesn't let a program take the keyboard from another one without a
-/// click, as after an update. But it may be seen: this puts the window above
-/// the others once, not for good.
-fn put_above(window: HWND) {
-    let how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-    for place in [HWND_TOPMOST, HWND_NOTOPMOST] {
-        let _ = unsafe { SetWindowPos(window, Some(place), 0, 0, 0, 0, how) };
-    }
+/// click, as after an update, nor put an ordinary window above the active one.
+/// But it may be seen: this keeps the window above all others until the user
+/// clicks or goes to another window.
+fn keep_above(window: HWND) {
+    let window = window.0 as isize;
+    std::thread::spawn(move || {
+        // Down now, or pressed since the last time.
+        let clicked = || {
+            [VK_LBUTTON, VK_RBUTTON]
+                .map(|button| unsafe { GetAsyncKeyState(button.0.into()) } != 0)
+                .contains(&true)
+        };
+        let _ = clicked();
+        let active = || unsafe { GetForegroundWindow() };
+        keep_above_until(HWND(window as _), SETTLING, active, clicked);
+    });
 }
 
-/// Bring a window that just opened to the front, and see to it that it gets
-/// there. After an update the installer's window closes about now, and then
-/// Windows activates the window the user had before it, above this one.
-pub fn open_in_front(window: isize) {
-    bring_to_front(window);
-    std::thread::spawn(move || {
-        let window = HWND(window as _);
-        let state = || unsafe { (GetForegroundWindow(), IsWindowVisible(window).as_bool()) };
-        let mut before = state();
-        let end = Instant::now() + Duration::from_secs(3);
-        // Once it is the active window, what comes in front of it is the
-        // user's choice.
-        while before.0 != window && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(50));
-            let now = state();
-            if now != before && now.0 != window {
-                put_above(window);
+/// After an update the installer's window closes about when this one opens, and
+/// then Windows activates another. That isn't the user's choice.
+const SETTLING: Duration = Duration::from_secs(3);
+
+fn keep_above_until(
+    window: HWND,
+    settling: Duration,
+    active: impl Fn() -> HWND,
+    clicked: impl Fn() -> bool,
+) {
+    let place = |place| unsafe {
+        let how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let _ = SetWindowPos(window, Some(place), 0, 0, 0, 0, how);
+    };
+    let settled = Instant::now() + settling;
+    let mut before = active();
+    place(HWND_TOPMOST);
+    loop {
+        std::thread::sleep(Duration::from_millis(50));
+        let now = active();
+        if now == window {
+            break;
+        }
+        if clicked() {
+            // It may have been in this window, which is active in a moment.
+            std::thread::sleep(Duration::from_millis(200));
+            break;
+        }
+        // There is none for a moment while it changes.
+        if !now.is_invalid() && now != before {
+            if Instant::now() > settled {
+                break;
             }
             before = now;
         }
-    });
+    }
+    place(HWND_NOTOPMOST);
 }
 
 /// Open a web page in the user's browser.
@@ -259,5 +285,53 @@ mod tests {
     fn a_window_fits_on_the_screen() {
         let (_, size) = centered((700.0, 1e6));
         assert!(size.0 <= 700.0 && size.1 < 1e5);
+    }
+
+    const OTHER: HWND = HWND(1 as _);
+    const THIRD: HWND = HWND(2 as _);
+
+    fn is_above(window: HWND) -> bool {
+        unsafe { GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
+    }
+
+    /// How often it looked before it let go, when these are active in turn and
+    /// the user clicks at the last. The first is what was active before.
+    fn looks(window: HWND, settling: Duration, turns: &[HWND]) -> usize {
+        let look = std::cell::Cell::new(0);
+        let active = || {
+            let now = look.get();
+            assert_eq!(is_above(window), now > 0);
+            look.set(now + 1);
+            turns[now]
+        };
+        keep_above_until(window, settling, active, || look.get() == turns.len());
+        assert!(!is_above(window), "it stays above for good");
+        look.get()
+    }
+
+    #[test]
+    fn the_window_is_above_until_the_user_does_something() {
+        // It is never shown.
+        let (class, style) = (w!("STATIC"), WS_OVERLAPPEDWINDOW);
+        let window = unsafe {
+            #[rustfmt::skip]
+            let window = CreateWindowExW(
+                WINDOW_EX_STYLE(0), class, None, style, 0, 0, 9, 9, None, None, None, None,
+            );
+            window.unwrap()
+        };
+        let (long, none) = (Duration::from_secs(60), Duration::ZERO);
+        let nothing = HWND::default();
+        // A click.
+        assert_eq!(looks(window, none, &[OTHER, OTHER, OTHER]), 3);
+        // It becomes the active one.
+        assert_eq!(looks(window, long, &[OTHER, OTHER, window, OTHER]), 3);
+        // The user goes to another window.
+        assert_eq!(looks(window, none, &[OTHER, OTHER, THIRD, OTHER]), 3);
+        // The installer closes, and Windows activates another window.
+        assert_eq!(looks(window, long, &[OTHER, nothing, THIRD, THIRD]), 4);
+        // None is active for a moment.
+        assert_eq!(looks(window, none, &[OTHER, nothing, OTHER, OTHER]), 4);
+        unsafe { DestroyWindow(window) }.unwrap();
     }
 }

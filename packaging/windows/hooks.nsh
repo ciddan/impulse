@@ -8,13 +8,8 @@
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
-  ; An update shouldn't ask anything. It starts Impulse next, whose window may
-  ; only come to the front if the program that the user clicked in lets it: -1
-  ; is any program.
-  StrCmp $UpdateMode "1" 0 not_update
-  System::Call 'user32::AllowSetForegroundWindow(i -1)'
-  Goto eapo_done
-not_update:
+  ; An update shouldn't ask anything.
+  StrCmp $UpdateMode "1" eapo_done
 
   ; Equalizer APO applies the EQ. If it isn't there, offer to download its own
   ; installer from SourceForge and run it. It writes this in the 64-bit view.
