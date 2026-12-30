@@ -263,10 +263,12 @@ const FRAME_BYTES: u64 = 4 * TRACKS as u64;
 
 impl Tape {
     pub fn start(running: &mut Running, dir: &Path, output: &str) -> Self {
-        let file = dir.join("out.wav");
+        let file = dir.join("out.raw");
         let rate = rate().to_string();
         let args = [
             "--record",
+            // PipeWire 1.6.2 can't make a WAV file with more than two channels.
+            "--raw",
             "--target",
             "0",
             "--rate",
@@ -341,48 +343,22 @@ impl Tape {
         panic!("the sound skipped every time: this computer is too busy");
     }
 
-    /// Where the samples start in the file, once it has any.
-    fn header(&self) -> Option<u64> {
-        let mut start = Vec::new();
-        let file = fs::File::open(&self.file).unwrap();
-        file.take(4096).read_to_end(&mut start).unwrap();
-        let mut at = 12;
-        while start.get(at..at + 4)? != b"data" {
-            let size = start.get(at + 4..at + 8)?.try_into().unwrap();
-            at += 8 + u32::from_le_bytes(size) as usize;
-        }
-        Some(at as u64 + 8)
-    }
-
     /// How many frames are in the file so far.
     fn recorded(&self) -> usize {
-        let bytes = fs::metadata(&self.file).unwrap().len();
-        let sound = self.header().map_or(0, |h| bytes.saturating_sub(h));
-        (sound / FRAME_BYTES) as usize
+        (fs::metadata(&self.file).unwrap().len() / FRAME_BYTES) as usize
     }
 
     /// The end of what came straight from the player, up to the last mark. It is
     /// shorter when less was recorded.
     fn played_lately(&self, frames: usize) -> Vec<f64> {
-        let Some(header) = self.header() else {
-            return Vec::new();
-        };
         let end = self.marks.last().unwrap().frame;
         let frames = frames.min(end);
-        let from = end - frames;
         let mut file = fs::File::open(&self.file).unwrap();
-        let start = header + from as u64 * FRAME_BYTES;
+        let start = (end - frames) as u64 * FRAME_BYTES;
         file.seek(SeekFrom::Start(start)).unwrap();
         let mut bytes = vec![0; frames * FRAME_BYTES as usize];
         file.read_exact(&mut bytes).unwrap();
-        let samples = bytes.as_chunks::<4>().0.iter();
-        let samples: Vec<f64> = samples.map(|b| f32::from_le_bytes(*b) as f64).collect();
-        samples
-            .as_chunks::<TRACKS>()
-            .0
-            .iter()
-            .map(|f| f[2])
-            .collect()
+        tracks(&bytes).iter().map(|f| f[2]).collect()
     }
 
     pub fn stop(self, running: &mut Running) -> Recorded {
@@ -392,9 +368,7 @@ impl Tape {
         let mut children = running.0.iter_mut();
         let child = children.find(|c| c.id() == self.pid).unwrap();
         child.wait().unwrap();
-        let mut wav = hound::WavReader::open(&self.file).unwrap();
-        let samples: Vec<f64> = wav.samples::<f32>().map(|s| s.unwrap() as f64).collect();
-        let tracks = samples.as_chunks::<TRACKS>().0;
+        let tracks = tracks(&fs::read(&self.file).unwrap());
         let played: Vec<f64> = tracks.iter().map(|f| f[2]).collect();
         Recorded {
             frames: tracks.iter().map(|f| [f[0], f[1]]).collect(),
@@ -406,6 +380,12 @@ impl Tape {
             marks: self.marks,
         }
     }
+}
+
+fn tracks(bytes: &[u8]) -> Vec<[f64; TRACKS]> {
+    let samples = bytes.as_chunks::<4>().0.iter();
+    let samples: Vec<f64> = samples.map(|b| f32::from_ne_bytes(*b) as f64).collect();
+    samples.as_chunks().0.to_vec()
 }
 
 /// Connect two ports, which a busy computer may take a while to make.
